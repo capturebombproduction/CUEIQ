@@ -47,6 +47,10 @@ describe("WorkspaceProvider", () => {
     h.load.mockRejectedValueOnce(new Error(COLD_OFFLINE)).mockResolvedValueOnce(WS);
     render(<WorkspaceProvider><Probe /></WorkspaceProvider>);
     await waitFor(() => expect(probe()).toBe("cold"));
+    // "cold" is on screen at the commit; the "online" listener goes on in a passive effect
+    // after it. Flush that first - on a loaded CI runner the event once landed before the
+    // listener did, and the reload never ran (2026-12-12, c6626d5).
+    await act(async () => {});
 
     act(() => {
       window.dispatchEvent(new Event("online"));
