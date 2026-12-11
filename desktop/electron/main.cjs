@@ -99,6 +99,15 @@ const SMOKE_OFFLINE = SMOKE && process.env.CUEIQ_SMOKE_OFFLINE === "1";
 //                            the seeded boot began (the blackhole scenarios: the show
 //                            is on disk, so the dead network must cost nothing).
 const SMOKE_BLACKHOLE = SMOKE && process.env.CUEIQ_SMOKE_BLACKHOLE === "1";
+//   CUEIQ_SMOKE_PORTAL=1   the stub backend (CUEIQ_SMOKE_BACKEND) is fronted by a venue's
+//                          captive portal: every request answered 403 with an HTML page.
+//                          Its console noise (403 "Failed to load resource") is expected.
+//   CUEIQ_SMOKE_HOLD_MS    after the expected screen is up, keep watching this long and
+//                          ask again - a screen that is reached and then LOST (the app
+//                          signing itself out a second later) must not pass. Also
+//                          reports whether the stored session and the cache survived.
+const SMOKE_PORTAL = SMOKE && process.env.CUEIQ_SMOKE_PORTAL === "1";
+const SMOKE_HOLD_MS = (SMOKE && Number(process.env.CUEIQ_SMOKE_HOLD_MS)) || 0;
 const SMOKE_EXPECT_WITHIN_MS = (SMOKE && Number(process.env.CUEIQ_SMOKE_EXPECT_WITHIN_MS)) || 0;
 const SMOKE_EXPECT = process.env.CUEIQ_SMOKE_EXPECT || "";
 // What the seeded cache should surface once it is read back. Kept as env rather
@@ -2510,7 +2519,7 @@ async function createWindow() {
       ).slice(0, 300);
       if (smokeConsoleErrors.length < 20) smokeConsoleErrors.push(message);
       const allowed =
-        (SMOKE_OFFLINE || SMOKE_BLACKHOLE) &&
+        (SMOKE_OFFLINE || SMOKE_BLACKHOLE || SMOKE_PORTAL) &&
         SMOKE_ALLOWED_CONSOLE_ERRORS.some((re) => re.test(message));
       if (!allowed && smokeUnexpectedConsoleErrors.length < 10) {
         smokeUnexpectedConsoleErrors.push(message);
@@ -2755,6 +2764,7 @@ async function createWindow() {
       mode: SMOKE_SEED_FILE ? "seeded" : "cold",
       offline: SMOKE_OFFLINE,
       blackhole: SMOKE_BLACKHOLE,
+      portal: SMOKE_PORTAL,
       expect: SMOKE_EXPECT,
       // ASSERTED by the caller against desktop/package.json (run-smoke.mjs), which is
       // the point: a stale win-unpacked next to a bumped package.json would otherwise
@@ -2887,6 +2897,34 @@ async function createWindow() {
       const msToScreen =
         smokeBootStartedAt && smokeExpectationMet(probe) ? Date.now() - smokeBootStartedAt : null;
       smokeAt("polled");
+      // CUEIQ_SMOKE_HOLD_MS: still there after a while, with its session and cache?
+      let hold = null;
+      if (SMOKE_HOLD_MS > 0 && smokeExpectationMet(probe)) {
+        smokeAt("holding");
+        await new Promise((r) => setTimeout(r, SMOKE_HOLD_MS));
+        const again = JSON.parse(await win.webContents.executeJavaScript(SMOKE_PROBE));
+        const storage = JSON.parse(
+          await win.webContents.executeJavaScript(`JSON.stringify((() => {
+            let authToken = false, cacheKeys = 0;
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i) || "";
+              if (/^sb-.+-auth-token$/.test(k)) authToken = true;
+              if (k.startsWith("cueiq:cache:")) cacheKeys++;
+            }
+            return { authToken, cacheKeys };
+          })())`)
+        );
+        hold = {
+          ms: SMOKE_HOLD_MS,
+          stillMet: smokeExpectationMet(again),
+          screen: again.screen,
+          hash: again.hash,
+          ...storage,
+        };
+        smokeAt("held");
+      }
+      const holdOk =
+        !hold || (hold.stillMet && (!SMOKE_PORTAL || (hold.authToken && hold.cacheKeys > 0)));
       // Prove the cut rather than assume it. Without this the whole offline test
       // stays green the day one of the three mechanisms stops taking effect, and it
       // would be testing an ordinary online boot while claiming otherwise.
@@ -2933,16 +2971,19 @@ async function createWindow() {
             : "navigator.onLine stayed true: this ran the black-holed-wifi path, not the airplane one"
           : !consoleClean
             ? `unexpected console error(s): ${smokeUnexpectedConsoleErrors.join(" | ")}`
+            : !holdOk
+              ? `reached "${SMOKE_EXPECT}" but after ${SMOKE_HOLD_MS} ms: screen=${hold.screen} ${hold.hash}, stored session ${hold.authToken ? "kept" : "GONE"}, ${hold.cacheKeys} cache key(s)`
             : !fastEnough
               ? msToScreen === null
                 ? `never reached "${SMOKE_EXPECT}" (asked within ${SMOKE_EXPECT_WITHIN_MS} ms)`
                 : `reached "${SMOKE_EXPECT}" after ${msToScreen} ms, asked within ${SMOKE_EXPECT_WITHIN_MS} ms`
               : null;
       verdict = {
-        ok: smokeExpectationMet(probe) && cutHeld && onLineHeld && consoleClean && fastEnough,
+        ok: smokeExpectationMet(probe) && cutHeld && onLineHeld && consoleClean && fastEnough && holdOk,
         ...context,
         ...probe,
         msToScreen,
+        ...(hold ? { hold } : {}),
         netProbe,
         // The keys the APP wrote during the online phase — reported so a green
         // handover run says WHAT it handed over, not merely that it did.

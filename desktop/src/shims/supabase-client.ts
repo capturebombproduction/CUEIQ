@@ -16,6 +16,7 @@
 // shares ONE authenticated client. Memoized → a single GoTrueClient (no "multiple
 // instances" refresh races) and one realtime socket.
 import { createClient as createSupabaseClient, type SupabaseClient } from "@supabase/supabase-js";
+import { guardAuthFetch } from "./auth-portal-guard";
 
 let client: SupabaseClient | null = null;
 
@@ -40,7 +41,9 @@ export function createClient(): SupabaseClient {
         // function once at client creation. Identical behavior in production —
         // but a live window.fetch override (offline simulation in browser E2E,
         // request tracing) then actually reaches this client.
-        fetch: (...args) => window.fetch(...args),
+        // guardAuthFetch (0.1.53, Q1b): a venue's login-page wifi answering a sign-in
+        // request counts as no network, never as a rejection that signs the app out.
+        fetch: guardAuthFetch((...args) => window.fetch(...args)),
       },
     }
   );

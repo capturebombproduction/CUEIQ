@@ -880,6 +880,11 @@ function firstValues(searchParams) {
  * @param {number} [options.sessionTtlSeconds=3600]  access-token lifetime.
  * @param {boolean} [options.requireAuth=true]  see the note on SMOKE_ANON below.
  * @param {boolean} [options.realtime=false]  serve the websocket too (see below).
+ * @param {boolean} [options.portal=false]  a venue's captive portal sits in front of
+ *        the whole API: every request (but the /smoke/ rendezvous) is answered 403 with
+ *        an HTML login page - the shape a hotel/hall wifi gives before you accept its
+ *        terms. Requests are still RECORDED. Toggle at run time with setPortal().
+ *        Offline package Q1b: that page must never sign the app out.
  * @returns {Promise<{url: string, requests: object[], close: () => Promise<void>}>}
  */
 export async function startSmokeBackend(options = {}) {
@@ -891,6 +896,7 @@ export async function startSmokeBackend(options = {}) {
     requireAuth = true,
     realtime = false,
   } = options;
+  let portal = Boolean(options.portal);
 
   // SMOKE_WORLD is deep-frozen, and a scenario that ran twice against a mutated
   // fixture would be a scenario whose second run tests something else. So the
@@ -1007,6 +1013,18 @@ export async function startSmokeBackend(options = {}) {
           return;
         }
         send(200, { mark: name, set: marks.has(name) });
+        return;
+      }
+
+      // ── a captive portal in front of everything (options.portal) ──────────
+      if (portal && !url.pathname.startsWith("/smoke/")) {
+        record.status = 403;
+        res.writeHead(403, { ...corsHeaders(req), "content-type": "text/html; charset=utf-8" });
+        res.end(
+          req.method === "HEAD"
+            ? undefined
+            : "<!doctype html><title>Wi-Fi login</title><h1>Accept the terms to continue</h1>"
+        );
         return;
       }
 
@@ -1256,6 +1274,10 @@ export async function startSmokeBackend(options = {}) {
     /** Rendezvous, for the runner: set a flag a waiting app process polls. */
     setMark: (name) => marks.add(name),
     hasMark: (name) => marks.has(name),
+    /** Put the captive portal (options.portal) in front of the API, or take it away. */
+    setPortal: (on) => {
+      portal = Boolean(on);
+    },
     /** Resolves once the listener AND every keep-alive socket are gone. Without
      *  closeAllConnections() a client that kept a connection open (supabase-js
      *  does) leaves server.close() pending until its idle timeout, which reads as

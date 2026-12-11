@@ -387,6 +387,27 @@ const SCENARIOS = [
     },
     seed: { withBundle: true },
   },
+  // ── THE VENUE'S LOGIN-PAGE WIFI (0.1.53, Q1b) ────────────────────────────────
+  // Joined, and a captive portal answers EVERY request with a 403 HTML page. The
+  // laptop's access token expired yesterday, so the first thing auth-js does is a
+  // refresh - and on 0.1.52 that portal page read as a definite rejection: auth-js
+  // removed the stored session, the app signed itself out and wiped the prepared shows
+  // (dashboard first, /login a second later - hence the hold). Now: the dashboard at
+  // once, and after the hold still signed in, session and cache still on disk.
+  {
+    name: "portal",
+    what: "a venue's login-page wifi answers everything -> still signed in, shows kept",
+    env: {
+      CUEIQ_SMOKE_PORTAL: "1",
+      CUEIQ_SMOKE_EXPECT: "signed-in",
+      CUEIQ_SMOKE_EXPECT_TENANT: SMOKE_TENANT_NAME,
+      CUEIQ_SMOKE_EXPECT_EVENTS: String(SMOKE_EVENT_COUNT),
+      CUEIQ_SMOKE_EXPECT_WITHIN_MS: "4000",
+      CUEIQ_SMOKE_HOLD_MS: "6000",
+    },
+    seed: { withBundle: true },
+    backend: { portal: true },
+  },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -556,6 +577,14 @@ async function runScenario(s, extraEnv = {}) {
       name: s.name,
       ok: false,
       failReason: `asked for blackhole=${s.env.CUEIQ_SMOKE_BLACKHOLE === "1"} but the app ran blackhole=${verdict.blackhole}`,
+    };
+  }
+  if (verdict.portal !== (s.env.CUEIQ_SMOKE_PORTAL === "1")) {
+    return {
+      ...verdict,
+      name: s.name,
+      ok: false,
+      failReason: `asked for portal=${s.env.CUEIQ_SMOKE_PORTAL === "1"} but the app ran portal=${verdict.portal}`,
     };
   }
   if (verdict.offline !== (s.env.CUEIQ_SMOKE_OFFLINE === "1")) {
@@ -1053,7 +1082,7 @@ for (const s of chosen) {
   // the ways a launch can fail, and a listening socket left behind by one of them
   // would make the next run's port bind look like a flake.
   const { startSmokeBackend, SMOKE_WORLD } = await import("./smoke-backend.mjs");
-  const backend = await startSmokeBackend();
+  const backend = await startSmokeBackend(typeof s.backend === "object" ? s.backend : {});
   const host = new URL(SMOKE_SUPABASE_URL).host;
   console.log(`   stub Supabase at ${backend.url}, standing in for ${host}`);
   let result;
@@ -1095,7 +1124,22 @@ for (const s of chosen) {
       console.log(`   NOT IMPLEMENTED by the stub: ${backend.unimplementedPaths.join(", ")}`);
     }
   }
-  if (!tables.has("tenant_members") || !tables.has("events")) {
+  if (s.backend?.portal) {
+    // The portal scenario's proof that it tested anything: the app's token refresh
+    // really reached the stub and got the portal's page back. (Its workspace never
+    // reads tenant_members: getUser fails first and the held copy answers.)
+    const refreshes = backend.requests.filter(
+      (r) => r.path === "/auth/v1/token" && r.query.grant_type === "refresh_token" && r.status === 403
+    ).length;
+    console.log(`   the portal answered ${refreshes} token refresh(es)`);
+    if (refreshes === 0) {
+      result = {
+        ...result,
+        ok: false,
+        failReason: "the app never tried a token refresh through the portal - nothing was tested",
+      };
+    }
+  } else if (!tables.has("tenant_members") || !tables.has("events")) {
     result = {
       ...result,
       ok: false,
