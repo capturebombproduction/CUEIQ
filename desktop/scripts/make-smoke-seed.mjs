@@ -62,6 +62,9 @@ const b64url = (obj) => Buffer.from(JSON.stringify(obj), "utf8").toString("base6
  *  than as a vaguely emptier screen. */
 export const SMOKE_TENANT_NAME = "Smoke Label";
 export const SMOKE_EVENT_COUNT = 2;
+/** The show whose whole bundle the "blackhole" scenarios plant (`withBundle`) - the
+ *  one a venue laptop prepared the day before and then opens on a dead wifi. */
+export const SMOKE_BUNDLE_EVENT_ID = "00000000-0000-4000-8000-000000000031";
 
 export function buildSmokeSeed({
   projectRef = DEFAULT_PROJECT_REF,
@@ -83,6 +86,10 @@ export function buildSmokeSeed({
   // the drive to the venue); the handover needs one that supabase-js will attach to
   // a live read without first attempting a refresh it cannot complete.
   live = false,
+  // Also plant ONE show's full bundle (`cueiq:cache:event:<id>`, as
+  // ~/data/event-bundle.ts writes it) - what "เตรียมทุกงานที่จะถึง" leaves on disk. Only
+  // the blackhole scenarios ask for it; every other scenario's world is unchanged.
+  withBundle = false,
 } = {}) {
   if (live) expiresAt = Math.floor(Date.now() / 1000) + 3600;
   const accessToken = [
@@ -147,6 +154,54 @@ export function buildSmokeSeed({
   // The handover plants this and NOTHING else, then watches the app write the rest.
   if (authOnly) return session;
 
+  const bundleEntry = {};
+  if (withBundle) {
+    const { groups: _listJoin, ...row } = event(1, "2026-12-01");
+    if (row.id !== SMOKE_BUNDLE_EVENT_ID) throw new Error("make-smoke-seed: bundle id drifted");
+    bundleEntry[`cueiq:cache:event:${row.id}`] = JSON.stringify({
+      event: {
+        ...row,
+        event_type: "idol",
+        show_start_time: "18:00:00",
+        hard_out_time: null,
+        notes: null,
+        map_url: null,
+        costume_theme: null,
+        share_token: null,
+        share_expires_at: null,
+        deadline: null,
+        deadline_note: null,
+        last_run_seconds: null,
+        last_run_at: null,
+        created_by: null,
+        updated_at: "2026-01-01T00:00:00.000Z",
+        group,
+      },
+      schedule: [],
+      setlist: [
+        {
+          id: "00000000-0000-4000-8000-000000000041",
+          tenant_id: tenantId,
+          event_id: row.id,
+          kind: "mc",
+          title: "Smoke MC",
+          duration_seconds: 60,
+          buffer_before_seconds: 0,
+          buffer_after_seconds: 0,
+          mic_slots: [],
+          notes: null,
+          sort_order: 0,
+          song_id: null,
+        },
+      ],
+      micMap: [],
+      members: [],
+      songs: [],
+      lineup: [],
+      role: "admin",
+    });
+  }
+
   return {
     ...session,
     // ~/data/workspace.ts only serves this when cached.user.id === the stored
@@ -166,6 +221,7 @@ export function buildSmokeSeed({
       perms: { tenantRole: "admin", groupRoles: [] },
     }),
     [eventsKey]: JSON.stringify([event(1, "2026-12-01"), event(2, "2026-12-02")]),
+    ...bundleEntry,
   };
 }
 

@@ -73,6 +73,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildSmokeSeed,
+  SMOKE_BUNDLE_EVENT_ID,
   SMOKE_EVENT_COUNT,
   SMOKE_SUPABASE_URL,
   SMOKE_TENANT_NAME,
@@ -352,6 +353,41 @@ const SCENARIOS = [
     },
     seed: false,
   },
+  // ── THE VENUE WIFI (desktop 0.1.53, the offline package) ─────────────────────
+  // Joined but silent: navigator.onLine TRUE, every request hangs for ever. The show
+  // is on disk (prepared the day before), so the dead network must cost NOTHING -
+  // the screen has to be up within BLACKHOLE_WITHIN_MS of the boot. On 0.1.52 every
+  // loader is network-first and waits out its timeouts first (boot 5 s + workspace
+  // 5 s + list 8 s + bundle 8 s).
+  // `optIn`: run only when --only names it or its family ("--only blackhole" runs
+  // both) - until the package turns them green they would only fail CI.
+  {
+    name: "blackhole",
+    family: "blackhole",
+    optIn: true,
+    what: "wifi joined but silent, the show on disk -> the dashboard at once",
+    env: {
+      CUEIQ_SMOKE_BLACKHOLE: "1",
+      CUEIQ_SMOKE_EXPECT: "signed-in",
+      CUEIQ_SMOKE_EXPECT_TENANT: SMOKE_TENANT_NAME,
+      CUEIQ_SMOKE_EXPECT_EVENTS: String(SMOKE_EVENT_COUNT),
+      CUEIQ_SMOKE_EXPECT_WITHIN_MS: "4000",
+    },
+    seed: { withBundle: true },
+  },
+  {
+    name: "blackhole-live",
+    family: "blackhole",
+    optIn: true,
+    what: "wifi joined but silent, the show on disk -> its Live screen at once",
+    env: {
+      CUEIQ_SMOKE_BLACKHOLE: "1",
+      CUEIQ_SMOKE_EXPECT: "live-open",
+      CUEIQ_SMOKE_HASH: `/events/${SMOKE_BUNDLE_EVENT_ID}/live`,
+      CUEIQ_SMOKE_EXPECT_WITHIN_MS: "4000",
+    },
+    seed: { withBundle: true },
+  },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -515,6 +551,14 @@ async function runScenario(s, extraEnv = {}) {
       failReason: `asked for expect="${wantExpect}" but the app answered "${verdict.expect}" — the scenario's env did not arrive`,
     };
   }
+  if (verdict.blackhole !== (s.env.CUEIQ_SMOKE_BLACKHOLE === "1")) {
+    return {
+      ...verdict,
+      name: s.name,
+      ok: false,
+      failReason: `asked for blackhole=${s.env.CUEIQ_SMOKE_BLACKHOLE === "1"} but the app ran blackhole=${verdict.blackhole}`,
+    };
+  }
   if (verdict.offline !== (s.env.CUEIQ_SMOKE_OFFLINE === "1")) {
     return {
       ...verdict,
@@ -539,7 +583,9 @@ async function runScenario(s, extraEnv = {}) {
   return { ...verdict, name: s.name };
 }
 
-const chosen = only ? SCENARIOS.filter((s) => s.name === only) : SCENARIOS;
+const chosen = only
+  ? SCENARIOS.filter((s) => s.name === only || s.family === only)
+  : SCENARIOS.filter((s) => !s.optIn);
 if (chosen.length === 0) {
   console.error(`::error::run-smoke: no scenario named "${only}"`);
   process.exit(2);
@@ -1065,7 +1111,11 @@ for (const s of chosen) {
 let failed = false;
 for (const r of results) {
   if (r.ok) {
-    console.log(`smoke[${r.name}]: PASS (screen=${r.screen}, route=${r.hash || "<none>"})`);
+    console.log(
+      `smoke[${r.name}]: PASS (screen=${r.screen}, route=${r.hash || "<none>"}` +
+        (r.msToScreen != null ? `, ${r.msToScreen} ms` : "") +
+        ")"
+    );
     continue;
   }
   failed = true;
@@ -1073,7 +1123,7 @@ for (const r of results) {
     `::error::smoke[${r.name}]: ${r.failReason || "did not reach " + r.expect} ` +
       `(screen=${r.screen ?? "?"}, route=${r.hash || "<none>"}, loginVisible=${r.loginVisible}, ` +
       `tenant=${r.tenantName ?? "?"}, events=${r.eventRows ?? "?"}, onLine=${r.onLine}, ` +
-      `stage=${r.stage ?? "?"}, error=${r.error || "none"})`
+      `stage=${r.stage ?? "?"}, msToScreen=${r.msToScreen ?? "?"}, error=${r.error || "none"})`
   );
 }
 

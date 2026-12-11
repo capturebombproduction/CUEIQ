@@ -28,7 +28,9 @@ const { pathToFileURL } = require("node:url");
 // legitimately needs here is on 127.0.0.1, and those two EXCLUDEs keep it reachable.
 if (
   process.env.CUEIQ_SMOKE === "1" &&
-  (process.env.CUEIQ_SMOKE_OFFLINE === "1" || process.env.CUEIQ_SMOKE_BACKEND)
+  (process.env.CUEIQ_SMOKE_OFFLINE === "1" ||
+    process.env.CUEIQ_SMOKE_BLACKHOLE === "1" ||
+    process.env.CUEIQ_SMOKE_BACKEND)
 ) {
   // EXCLUDE localhost for the handover scenario, whose FIRST phase is an ordinary
   // online boot against a stub Supabase on 127.0.0.1 — the whole point being that
@@ -90,6 +92,14 @@ const SMOKE_SEED_FILE = process.env.CUEIQ_SMOKE_SEED_FILE || "";
 // that runs the show means no audio plays at all, with a message about a smoke test.
 // The host-resolver block at the top of this file already requires both; match it.
 const SMOKE_OFFLINE = SMOKE && process.env.CUEIQ_SMOKE_OFFLINE === "1";
+//   CUEIQ_SMOKE_BLACKHOLE=1  the VENUE network: wifi joined, navigator.onLine TRUE, and
+//                            every request the renderer makes hangs for ever (never
+//                            fails, never answers). See blackholeNetworkForSmoke.
+//   CUEIQ_SMOKE_EXPECT_WITHIN_MS  the expected screen must be up this many ms after
+//                            the seeded boot began (the blackhole scenarios: the show
+//                            is on disk, so the dead network must cost nothing).
+const SMOKE_BLACKHOLE = SMOKE && process.env.CUEIQ_SMOKE_BLACKHOLE === "1";
+const SMOKE_EXPECT_WITHIN_MS = (SMOKE && Number(process.env.CUEIQ_SMOKE_EXPECT_WITHIN_MS)) || 0;
 const SMOKE_EXPECT = process.env.CUEIQ_SMOKE_EXPECT || "";
 // What the seeded cache should surface once it is read back. Kept as env rather
 // than baked in here so main.cjs stays generic and the fixture owns its own values
@@ -1160,6 +1170,28 @@ function blockNetworkRequestsForSmoke(win) {
   ses.enableNetworkEmulation({ offline: true });
 }
 
+/** The OTHER no-network: the one a venue actually has. The laptop joined the hall's
+ *  wifi, the OS says online, navigator.onLine is TRUE - and nothing ever answers.
+ *  The callback is never called, so every http/https/ws request the renderer makes
+ *  stays pending for ever: no error, no answer, exactly a black-holed TCP connect.
+ *  The app's only defence is its own timeouts (and, since 0.1.53, opening what it
+ *  holds on disk first). No offline emulation here on purpose - that would flip
+ *  navigator.onLine and turn this back into the airplane scenario; the verdict asserts
+ *  onLine stayed TRUE.
+ *
+ *  Real DNS is dead as well (host-resolver-rules at the top), so the MAIN process
+ *  fails fast instead of hanging - it has no business on this path, and a smoke must
+ *  never be able to reach the live project. ⚠️ Same rule as above: never <all_urls>,
+ *  the app itself is file://. */
+function blackholeNetworkForSmoke(win) {
+  win.webContents.session.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
+    () => {
+      /* never answered: the request hangs, as on a dead venue wifi */
+    }
+  );
+}
+
 /** The layer that actually matters most, and the one the first cut of this missed.
  *
  *  NEITHER host-resolver-rules nor the two session-level blocks above flips
@@ -1404,6 +1436,8 @@ async function probeTheNetwork(win, expect) {
  *  document; only the second boot is the one under test. That reload is also what
  *  makes this a genuine COLD boot against pre-existing storage, which is the state
  *  a laptop is actually in when it is opened at a venue. */
+/** When the boot under test began (the seeded reload) - what msToScreen counts from. */
+let smokeBootStartedAt = 0;
 async function plantSmokeSeed(win) {
   const entries = JSON.parse(fs.readFileSync(SMOKE_SEED_FILE, "utf8"));
   // Handed over as a JSON string that the page parses, rather than inlined as a
@@ -1421,6 +1455,16 @@ async function plantSmokeSeed(win) {
     `(() => { const e = JSON.parse(${payload});
       for (const k of Object.keys(e)) window.localStorage.setItem(k, e[k]); })()`
   );
+  // The first, unseeded load had no session, so the app already routed itself to
+  // #/login - and a reload reloads THAT. Put the asked-for route back first, or a
+  // seeded scenario with a CUEIQ_SMOKE_HASH (the blackhole Live boot) would test the
+  // login redirect instead of the screen it names.
+  if (SMOKE_HASH) {
+    await win.webContents.executeJavaScript(
+      `history.replaceState(null, "", "#" + ${JSON.stringify(SMOKE_HASH.replace(/^#/, ""))})`
+    );
+  }
+  smokeBootStartedAt = Date.now();
   await reloadAndWait(win, "after seeding");
 }
 
@@ -2239,6 +2283,11 @@ function smokeExpectationMet(p) {
   if (SMOKE_EXPECT === "quick-show") {
     return p.screen === "quick-show";
   }
+  // A show's Live screen is up: LiveMode mounted (its root carries data-cueiq-live)
+  // on the route it was asked for - i.e. the show's bundle was in hand.
+  if (SMOKE_EXPECT === "live-open") {
+    return !!p.live && p.hash.startsWith("#/events/") && p.hash.endsWith("/live");
+  }
   // ── the two-device pair ──────────────────────────────────────────────────
   // Both halves demand `begun`, which is what makes them a PAIR rather than two
   // unrelated checks: the phone can only be a viewer OF something, and a PA that
@@ -2440,6 +2489,7 @@ async function createWindow() {
     // DEFERRED for the handover: cancelling everything now would take the stub with
     // it, and phase 1 is supposed to be online.
     if (SMOKE_OFFLINE && !SMOKE_HANDOVER) blockNetworkRequestsForSmoke(win);
+    if (SMOKE_BLACKHOLE) blackholeNetworkForSmoke(win);
     win.webContents.on("console-message", (...args) => {
       // Electron moved this event's signature: it used to be
       // (event, level:number, message, line, sourceId) and is now (details) with
@@ -2459,7 +2509,9 @@ async function createWindow() {
         typeof args[2] === "undefined" ? (details.message ?? "") : args[2]
       ).slice(0, 300);
       if (smokeConsoleErrors.length < 20) smokeConsoleErrors.push(message);
-      const allowed = SMOKE_OFFLINE && SMOKE_ALLOWED_CONSOLE_ERRORS.some((re) => re.test(message));
+      const allowed =
+        (SMOKE_OFFLINE || SMOKE_BLACKHOLE) &&
+        SMOKE_ALLOWED_CONSOLE_ERRORS.some((re) => re.test(message));
       if (!allowed && smokeUnexpectedConsoleErrors.length < 10) {
         smokeUnexpectedConsoleErrors.push(message);
       }
@@ -2702,6 +2754,7 @@ async function createWindow() {
     const context = {
       mode: SMOKE_SEED_FILE ? "seeded" : "cold",
       offline: SMOKE_OFFLINE,
+      blackhole: SMOKE_BLACKHOLE,
       expect: SMOKE_EXPECT,
       // ASSERTED by the caller against desktop/package.json (run-smoke.mjs), which is
       // the point: a stale win-unpacked next to a bumped package.json would otherwise
@@ -2828,7 +2881,11 @@ async function createWindow() {
       // reach the offline pass. Polling means the usual case still finishes in well
       // under a second — only a genuine failure waits out the deadline.
       smokeAt("polling");
-      const probe = await pollUntilSettled(win, 25_000);
+      // A blackhole boot on code that waits out its timeouts takes ~20-30 s to arrive;
+      // the longer poll lets that run REPORT its real number instead of a bare miss.
+      const probe = await pollUntilSettled(win, SMOKE_BLACKHOLE ? 60_000 : 25_000);
+      const msToScreen =
+        smokeBootStartedAt && smokeExpectationMet(probe) ? Date.now() - smokeBootStartedAt : null;
       smokeAt("polled");
       // Prove the cut rather than assume it. Without this the whole offline test
       // stays green the day one of the three mechanisms stops taking effect, and it
@@ -2842,11 +2899,12 @@ async function createWindow() {
       // satisfied assertion.
       smokeAt("net-probe");
       const netProbe = SMOKE_PROBE_URL
-        ? await probeTheNetwork(win, SMOKE_OFFLINE ? "rejected" : "resolved")
+        ? await probeTheNetwork(win, SMOKE_OFFLINE || SMOKE_BLACKHOLE ? "rejected" : "resolved")
         : null;
       smokeAt("verdict");
       // No probe URL ⇒ nothing was proven. An offline scenario must not pass on that.
-      const cutHeld = SMOKE_OFFLINE
+      const cutHeld =
+        SMOKE_OFFLINE || SMOKE_BLACKHOLE
         ? !!netProbe && netProbe.main === "rejected" && netProbe.renderer === "rejected"
         : true;
       // navigator.onLine was collected from the very first version of this test and
@@ -2857,21 +2915,34 @@ async function createWindow() {
       // disabled emulateOfflineViaCdp and the airplane scenario passed, green, with
       // onLine: true in its own verdict — exercising the app's ONLINE path while
       // filing the result under "offline". The reported field is now the asserted one.
-      const onLineHeld = !SMOKE_OFFLINE || probe.onLine === false;
+      // …and the blackhole is the mirror image: the whole point is a machine that
+      // BELIEVES it is online, so a false here would mean it tested the airplane path.
+      const onLineHeld = SMOKE_BLACKHOLE
+        ? probe.onLine === true
+        : !SMOKE_OFFLINE || probe.onLine === false;
       const consoleClean = smokeUnexpectedConsoleErrors.length === 0;
+      const fastEnough =
+        !SMOKE_EXPECT_WITHIN_MS || (msToScreen !== null && msToScreen <= SMOKE_EXPECT_WITHIN_MS);
       const failReason = !cutHeld
         ? netProbe
           ? "the network cut did not hold"
           : "no probe URL: the network cut was never calibrated, so nothing was proven"
         : !onLineHeld
-          ? "navigator.onLine stayed true: this ran the black-holed-wifi path, not the airplane one"
+          ? SMOKE_BLACKHOLE
+            ? "navigator.onLine went false: this ran the airplane path, not the black-holed wifi"
+            : "navigator.onLine stayed true: this ran the black-holed-wifi path, not the airplane one"
           : !consoleClean
             ? `unexpected console error(s): ${smokeUnexpectedConsoleErrors.join(" | ")}`
-            : null;
+            : !fastEnough
+              ? msToScreen === null
+                ? `never reached "${SMOKE_EXPECT}" (asked within ${SMOKE_EXPECT_WITHIN_MS} ms)`
+                : `reached "${SMOKE_EXPECT}" after ${msToScreen} ms, asked within ${SMOKE_EXPECT_WITHIN_MS} ms`
+              : null;
       verdict = {
-        ok: smokeExpectationMet(probe) && cutHeld && onLineHeld && consoleClean,
+        ok: smokeExpectationMet(probe) && cutHeld && onLineHeld && consoleClean && fastEnough,
         ...context,
         ...probe,
+        msToScreen,
         netProbe,
         // The keys the APP wrote during the online phase — reported so a green
         // handover run says WHAT it handed over, not merely that it did.
