@@ -26,6 +26,8 @@ vi.mock("@/lib/supabase/client", () => ({ createClient: () => h.supa }));
 vi.mock("~/data/event-bundle", () => ({
   loadEventBundleStatus: vi.fn(() => Promise.resolve(h.load)),
   loadEventBundle: vi.fn(() => Promise.resolve(h.reload)),
+  readHeldBundle: vi.fn(() => Promise.resolve(null)),
+  heldBundleAt: vi.fn(() => null),
 }));
 vi.mock("~/data/workspace-context", () => ({
   useWorkspace: () => ({ loading: false, ws: h.ws, reload: () => {} }),

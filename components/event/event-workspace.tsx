@@ -77,6 +77,7 @@ export function EventWorkspace({
   liveInHero = false,
   summaryFooter,
   cachedCopy = false,
+  readOnlyNote,
 }: {
   event: EventRow & { group: Group | null };
   eventId: string;
@@ -113,6 +114,10 @@ export function EventWorkspace({
    *  online since, and they re-seed no editor (see the seeds effect). The Summary
    *  still shows them. */
   cachedCopy?: boolean;
+  /** Desktop: a read-only view whose reason is NOT the viewer's role - said here in
+   *  place of the role line (pages/event.tsx, while the copy on screen is this
+   *  device's own and the server has not answered yet). */
+  readOnlyNote?: ReactNode;
 }) {
   const modules = EVENT_TYPES[eventType]?.modules ?? EVENT_TYPES.idol.modules;
   const router = useRouter();
@@ -598,12 +603,16 @@ export function EventWorkspace({
           data-testid="read-only-notice"
         >
           <Eye aria-hidden className="mt-px h-4 w-4 flex-none" />
-          <span>
-            <span className="font-semibold text-foreground">ดูอย่างเดียว</span> — แก้ได้โดย{" "}
-            <span className="font-semibold text-foreground">Ar ของวง</span> หรือ{" "}
-            <span className="font-semibold text-foreground">แอดมิน</span>
-            {event.is_template ? " (แม่แบบแก้ที่หน้าแม่แบบ)" : ""}
-          </span>
+          {readOnlyNote ? (
+            <span>{readOnlyNote}</span>
+          ) : (
+            <span>
+              <span className="font-semibold text-foreground">ดูอย่างเดียว</span> — แก้ได้โดย{" "}
+              <span className="font-semibold text-foreground">Ar ของวง</span> หรือ{" "}
+              <span className="font-semibold text-foreground">แอดมิน</span>
+              {event.is_template ? " (แม่แบบแก้ที่หน้าแม่แบบ)" : ""}
+            </span>
+          )}
         </div>
       )}
 

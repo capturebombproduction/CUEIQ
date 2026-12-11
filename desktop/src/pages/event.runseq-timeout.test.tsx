@@ -25,6 +25,8 @@ vi.mock("@/lib/auth-session", () => ({ hasLiveSession: () => new Promise(() => {
 vi.mock("~/data/event-bundle", () => ({
   loadEventBundleStatus: vi.fn(() => Promise.resolve({ bundle: bundle(), unreachable: false })),
   loadEventBundle: vi.fn(() => Promise.resolve(null)),
+  readHeldBundle: vi.fn(() => Promise.resolve(null)),
+  heldBundleAt: vi.fn(() => null),
 }));
 vi.mock("~/data/workspace-context", () => ({
   useWorkspace: () => ({ loading: false, ws: h.ws, reload: () => {} }),

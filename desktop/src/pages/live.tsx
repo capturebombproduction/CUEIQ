@@ -25,10 +25,7 @@ import { useWorkspace } from "~/data/workspace-context";
 import { ImmersiveLoading } from "~/components/immersive-loading";
 import { songSignalMap } from "@/lib/song-signal";
 import { isLiveShowActive } from "@/lib/live-guard";
-
-/** The copy on screen came off this device's disk, and the server has not confirmed it
- *  (yet): "checking" while the network read is out, "unreachable" once it gave up. */
-type HeldNote = { at: string | null; status: "checking" | "unreachable" };
+import { heldNoteText, type HeldNote } from "~/components/held-note";
 
 type PageState = {
   loading: boolean;
@@ -58,19 +55,6 @@ function settle(prev: PageState, res: EventBundleLoad): PageState {
     return isLiveShowActive() ? { ...prev, held: null } : { loading: false, bundle: null, held: null };
   }
   return { ...prev, held: { ...prev.held, status: "unreachable" } };
-}
-
-function keptAt(at: string | null): string {
-  if (!at) return "";
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return "";
-  return ` (เก็บเมื่อ ${d.toLocaleString("th-TH", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Asia/Bangkok",
-  })})`;
 }
 
 export function LivePage() {
@@ -168,9 +152,7 @@ export function LivePage() {
             one-screen layout. */}
         {state.held && (
           <p data-testid="live-held-note" className="pb-2 text-xs text-muted-foreground">
-            {state.held.status === "checking"
-              ? `เปิดจากข้อมูลในเครื่อง${keptAt(state.held.at)} · กำลังเช็กข้อมูลล่าสุด…`
-              : `ยังต่อเซิร์ฟเวอร์ไม่ได้ — ใช้ข้อมูลในเครื่อง${keptAt(state.held.at)}`}
+            {heldNoteText(state.held)}
           </p>
         )}
         <ShowReadinessCheck

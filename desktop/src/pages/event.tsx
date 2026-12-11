@@ -25,7 +25,15 @@ import { eventCompleteness, performersHaveMics } from "@/lib/completeness";
 import { type EventType, type GroupStatus } from "@/lib/types";
 import { bkkTodayKey } from "@/lib/time";
 import { callTimeOf, showTimesLabel } from "@/lib/next-show";
-import { loadEventBundle, loadEventBundleStatus, type EventBundle } from "~/data/event-bundle";
+import {
+  heldBundleAt,
+  loadEventBundle,
+  loadEventBundleStatus,
+  readHeldBundle,
+  type EventBundle,
+  type EventBundleLoad,
+} from "~/data/event-bundle";
+import { heldNoteText, type HeldNote } from "~/components/held-note";
 import { isOffline, readCache, writeCache } from "~/data/cache";
 import { hasLiveSession } from "@/lib/auth-session";
 import { QuickShowLink } from "~/components/quick-show-link";
@@ -80,16 +88,79 @@ function EventUnreachable({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+type PageState = {
+  loading: boolean;
+  bundle: EventBundle | null;
+  /** The load never got a trustworthy answer — see EventBundleLoad.unreachable.
+   *  Only consulted when `bundle` is null; a cached bundle renders either way. */
+  unreachable: boolean;
+  /** The bundle on screen came off this device's disk before any network answer
+   *  (offline package, 0.1.53). "checking": the network read is still out - the page
+   *  is READ-ONLY, so no editor is ever seeded from a copy the server may have moved
+   *  past (the hunt-6 class: a stale seed, and the next blur writes B over C). */
+  held: HeldNote | null;
+  /** EventWorkspace's key: bumped only when the server's answer replaced a held copy
+   *  that differed from it, so every editor seeds from the server's data. */
+  gen: number;
+};
+
+/** Same data, ignoring the "this came from the cache" mark (both loaders overlay the
+ *  edits queued on this device, so a held copy and a server read compare fairly). */
+function sameBundle(a: EventBundle | null, b: EventBundle | null): boolean {
+  if (!a || !b) return a === b;
+  return JSON.stringify({ ...a, fromCache: undefined }) === JSON.stringify({ ...b, fromCache: undefined });
+}
+
+/**
+ * What the page shows once a network read settles.
+ *
+ * No held copy being checked → exactly today's behaviour: whatever the loader answered
+ * (a reload keeps what is on screen unless it brought a bundle - the caller's rule).
+ * A held copy on screen, read-only, while the server is asked →
+ *   • a bundle equal to it: the same view simply becomes editable (no remount);
+ *   • a different bundle: EventWorkspace is remounted with it (key), so no editor keeps
+ *     a seed from the older copy;
+ *   • the server PROVED the show gone / not ours (null, not unreachable): the dead end;
+ *   • nothing could be read: the held copy stays, editable as a cached copy is today,
+ *     and the quiet line says the server could not be reached.
+ */
+function settle(prev: PageState, res: EventBundleLoad): PageState {
+  const held = prev.held;
+  if (held?.status !== "checking") {
+    return {
+      loading: false,
+      bundle: res.bundle,
+      unreachable: res.unreachable,
+      // a server answer ends the "could not reach the server" line; the cache again keeps it
+      held: res.bundle && !res.bundle.fromCache ? null : held,
+      gen: prev.gen,
+    };
+  }
+  if (res.bundle) {
+    return {
+      loading: false,
+      bundle: res.bundle,
+      unreachable: false,
+      held: res.bundle.fromCache ? { ...held, status: "unreachable" } : null,
+      gen: sameBundle(prev.bundle, res.bundle) ? prev.gen : prev.gen + 1,
+    };
+  }
+  if (!res.unreachable) {
+    return { loading: false, bundle: null, unreachable: false, held: null, gen: prev.gen };
+  }
+  return { ...prev, held: { ...held, status: "unreachable" } };
+}
+
 export function EventPage() {
   const { id } = useParams<{ id: string }>();
   const { ws } = useWorkspace();
-  const [state, setState] = useState<{
-    loading: boolean;
-    bundle: EventBundle | null;
-    /** The load never got a trustworthy answer — see EventBundleLoad.unreachable.
-     *  Only consulted when `bundle` is null; a cached bundle renders either way. */
-    unreachable: boolean;
-  }>({ loading: true, bundle: null, unreachable: false });
+  const [state, setState] = useState<PageState>({
+    loading: true,
+    bundle: null,
+    unreachable: false,
+    held: null,
+    gen: 0,
+  });
   const [runSeq, setRunSeq] = useState<RunSeqLive[]>([]);
   /** Bumped by the ลองใหม่ button to re-run the load below. */
   const [attempt, setAttempt] = useState(0);
@@ -97,13 +168,35 @@ export function EventPage() {
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    setState({ loading: true, bundle: null, unreachable: false });
+    /** The network read has answered: from then on the held read is old news. */
+    let settled = false;
+    setState((prev) => ({ loading: true, bundle: null, unreachable: false, held: null, gen: prev.gen }));
+    // The copy on disk first (milliseconds, no network) - on a joined-but-silent venue
+    // wifi the network read below waits out 8 s + 20 s before it gives up. Shown
+    // read-only until that read settles (see settle).
+    readHeldBundle(id)
+      .then((bundle) => {
+        if (!alive || settled || !bundle) return;
+        setState((prev) => ({
+          loading: false,
+          bundle,
+          unreachable: false,
+          held: { at: heldBundleAt(id), status: "checking" },
+          gen: prev.gen,
+        }));
+      })
+      .catch(() => {});
     loadEventBundleStatus(id)
-      .then(
-        ({ bundle, unreachable }) =>
-          alive && setState({ loading: false, bundle, unreachable })
-      )
-      .catch(() => alive && setState({ loading: false, bundle: null, unreachable: true }));
+      .then((res) => {
+        if (!alive) return;
+        settled = true;
+        setState((prev) => settle(prev, res));
+      })
+      .catch(() => {
+        if (!alive) return;
+        settled = true;
+        setState((prev) => settle(prev, { bundle: null, unreachable: true }));
+      });
     return () => {
       alive = false;
     };
@@ -131,7 +224,9 @@ export function EventPage() {
       reloadQueued.current = false;
       loadEventBundle(id)
         .then((bundle) => {
-          if (alive && bundle) setState({ loading: false, bundle, unreachable: false });
+          // through settle: a reload that lands while a held copy is still being
+          // checked is that check's answer (a different bundle remounts the editors)
+          if (alive && bundle) setState((prev) => settle(prev, { bundle, unreachable: false }));
         })
         .catch(() => {})
         .finally(() => {
@@ -258,11 +353,13 @@ export function EventPage() {
     hasSongMics: bundle.setlist.some((s) => (s.mic_slots?.length ?? 0) > 0),
     memberMics: performersHaveMics(bundle.members, bundle.lineup),
   });
+  /** This device's copy, shown before the server answered: read-only until it does. */
+  const checking = state.held?.status === "checking";
   const canEdit = !!ws && canEditGroup(ws.perms, event.group_id);
   // Editing is not gated by approval — edit any time, any status (approval is just a
   // staff completeness badge). Matches the web event page.
-  const editable = canEdit;
-  const canResubmit = canEdit && completeness.complete;
+  const editable = canEdit && !checking;
+  const canResubmit = editable && completeness.complete;
 
   // Songs in THIS setlist whose copyright was rejected — a warning for the band's
   // Ar, and the approver's triage list. Same derivation as the web event page.
@@ -311,7 +408,8 @@ export function EventPage() {
             {/* อนุมัติ / ปฏิเสธ for an approver, on a show waiting for one — the daily
                 reminder lands here, and the Overview pill is not the only place. Its
                 router.refresh() goes through the shim to this page's re-read above. */}
-            {ws && canApprove(ws.perms) && (
+            {/* Not from a held copy still being checked: its status may be old. */}
+            {ws && canApprove(ws.perms) && !checking && (
               <EventApproveButton
                 eventId={event.id}
                 eventName={event.name}
@@ -366,6 +464,14 @@ export function EventPage() {
         {showTimes && <p className="sr-only">{showTimes}</p>}
       </EventHero>
 
+      {/* The copy on screen is this device's own (0.1.53) - the same quiet line as the
+          Live page, until the server confirms it. */}
+      {state.held && (
+        <p data-testid="event-held-note" className="no-print text-xs text-muted-foreground">
+          {heldNoteText(state.held)}
+        </p>
+      )}
+
       {rejectedSongs.length > 0 && (
         <div className="no-print slab p-3 shadow-[inset_3px_0_0_hsl(var(--destructive)),inset_0_0_0_1px_hsl(var(--border))]">
           <div className="flex items-center gap-2 font-semibold text-foreground">
@@ -384,6 +490,9 @@ export function EventPage() {
       )}
 
       <EventWorkspace
+        // A held copy replaced by a DIFFERENT server answer remounts every editor
+        // (see settle); every other change of data keeps them, as before.
+        key={state.gen}
         event={event}
         eventId={event.id}
         tenantId={event.tenant_id}
@@ -405,6 +514,14 @@ export function EventPage() {
         // shows it, the editors are not re-seeded from it - it is older than any edit
         // saved online since the last online read (hunt 6, 2026-10-27).
         cachedCopy={bundle.fromCache === true}
+        readOnlyNote={
+          checking && canEdit ? (
+            <>
+              <span className="font-semibold text-foreground">ดูอย่างเดียวชั่วคราว</span> —
+              แก้ได้เมื่อเช็กข้อมูลล่าสุดเสร็จ
+            </>
+          ) : undefined
+        }
         // Under the run sheet, on Summary (spec G.3) — not between the hero and the
         // tabs, where 12 songs' rows pushed the tabs off a phone's first screen.
         summaryFooter={

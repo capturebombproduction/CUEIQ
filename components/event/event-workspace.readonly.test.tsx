@@ -65,9 +65,10 @@ const event = {
 
 const completeness = { complete: false, missing: [], required: [] } as unknown as CompletenessResult;
 
-const mount = (editable: boolean) =>
+const mount = (editable: boolean, readOnlyNote?: string) =>
   render(
     <EventWorkspace
+      readOnlyNote={readOnlyNote}
       event={event}
       eventId="e1"
       tenantId="t1"
@@ -113,6 +114,17 @@ describe("EventWorkspace · why the page is read-only", () => {
   it("is not on the summary, where there is nothing to edit", () => {
     mount(false);
     expect(screen.queryByTestId("read-only-notice")).not.toBeInTheDocument();
+  });
+
+  // Offline package, 0.1.53: the desktop event page is read-only for a moment while it
+  // checks the copy on disk with the server - for the band's Ar too. "Only the Ar can
+  // edit" would be false there, so the page says its own reason in the same place.
+  it("says the page's own reason instead of the role line when it gives one", () => {
+    window.location.hash = "#schedule";
+    mount(false, "แก้ได้เมื่อเช็กข้อมูลล่าสุดเสร็จ");
+    const notice = screen.getByTestId("read-only-notice");
+    expect(notice.textContent).toContain("แก้ได้เมื่อเช็กข้อมูลล่าสุดเสร็จ");
+    expect(notice.textContent).not.toContain("แอดมิน");
   });
 });
 
