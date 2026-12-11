@@ -26,6 +26,7 @@ import type {
   Song,
 } from "@/lib/types";
 import { withTimeout } from "@/lib/with-timeout";
+import { resolveAudioTargets, type PrefetchTarget } from "@/lib/audio-targets";
 
 export interface EventBundle {
   event: EventRow & { group: Group | null };
@@ -45,6 +46,20 @@ export interface EventBundle {
 
 /** Read-cache key for one event's bundle — shared by the loader and the probes below. */
 const bundleKey = (eventId: string) => `event:${eventId}`;
+
+/** When that bundle was last written from a SERVER read (ISO time). Same `cueiq:cache:`
+ *  prefix, so clearCache() (sign-out) wipes it with the bundle; deliberately NOT under
+ *  `event:`, so readCacheKeys("event:") and the full-cache dropper never mistake it for
+ *  a bundle. A bundle the quota path dropped leaves this behind - harmless, it is only
+ *  ever read next to a bundle that is still there. */
+const bundleAtKey = (eventId: string) => `event-at:${eventId}`;
+
+/** When this device's copy of `eventId` was last brought up to date from the server
+ *  (ISO), or null when unknown (never written, or written before 0.1.53). */
+export function heldBundleAt(eventId: string): string | null {
+  const at = readCache<unknown>(bundleAtKey(eventId));
+  return typeof at === "string" ? at : null;
+}
 
 /** How long the SINGLE event read may wait on Supabase before the cache is served.
  *
@@ -170,6 +185,25 @@ export interface EventBundleLoad {
   unreachable: boolean;
 }
 
+/** What this device holds for `eventId` - the last good server read plus the edits
+ *  queued here - with NO network at all: no Supabase call, no session check, so it
+ *  answers in milliseconds on a dead venue wifi. Exactly the answer every failed read
+ *  in loadEventBundleStatus falls back to (it calls this), so a page that shows it first
+ *  and the loader's own fallback can never disagree.
+ *  `unreachable` keeps the loader's meaning: true unless this device queued the delete. */
+export async function readHeldBundleStatus(eventId: string): Promise<EventBundleLoad> {
+  const overlay = await withPendingOverlay(readCache<EventBundle>(bundleKey(eventId)), eventId);
+  return {
+    bundle: overlay.bundle ? { ...overlay.bundle, fromCache: true } : null,
+    unreachable: !overlay.deleted,
+  };
+}
+
+/** The held bundle alone (null when this device holds nothing it may show). */
+export async function readHeldBundle(eventId: string): Promise<EventBundle | null> {
+  return (await readHeldBundleStatus(eventId)).bundle;
+}
+
 export async function loadEventBundleStatus(eventId: string): Promise<EventBundleLoad> {
   const supabase = createClient();
   const cacheKey = bundleKey(eventId);
@@ -182,13 +216,7 @@ export async function loadEventBundleStatus(eventId: string): Promise<EventBundl
    *  server and no cache, so it is not `unreachable`: the show really is gone as far
    *  as this operator is concerned, and pages/event.tsx must give them the dead end
    *  rather than a retry button for a deletion they performed. */
-  const servedFromCache = async (): Promise<EventBundleLoad> => {
-    const overlay = await withPendingOverlay(readCache<EventBundle>(cacheKey), eventId);
-    return {
-      bundle: overlay.bundle ? { ...overlay.bundle, fromCache: true } : null,
-      unreachable: !overlay.deleted,
-    };
-  };
+  const servedFromCache = (): Promise<EventBundleLoad> => readHeldBundleStatus(eventId);
 
   // Offline: the network reads below would all fail, so serve the last good
   // bundle for this event from cache (null if it was never opened online).
@@ -323,8 +351,10 @@ export async function loadEventBundleStatus(eventId: string): Promise<EventBundl
   // a no-wifi venue, where nothing at all would not - but it is no longer "ready"
   // (isEventBundleCached), so the dashboard stops showing it green. 2026-10-30, hunt 10:
   // the failed write was swallowed and the held copy kept passing for this one.
-  if (writeCache(cacheKey, bundle)) staleBundles.delete(eventId);
-  else if (hasCache(cacheKey)) staleBundles.add(eventId);
+  if (writeCache(cacheKey, bundle)) {
+    staleBundles.delete(eventId);
+    writeCache(bundleAtKey(eventId), new Date().toISOString());
+  } else if (hasCache(cacheKey)) staleBundles.add(eventId);
   announceBundleCached();
   // Cache the SERVER truth, then overlay pending local edits on top for display.
   return { bundle: (await withPendingOverlay(bundle, eventId)).bundle, unreachable: false };
@@ -403,6 +433,21 @@ export function cachedCallTimes(
 }
 
 /**
+ * The audio files the copy this device holds would play - resolveAudioTargets over the
+ * held (overlaid) setlist + songs, as pages/live.tsx resolves them; null when nothing is
+ * held. No network. For the front page's offline readiness DISPLAY only: never feed it
+ * to a prefetch - an incomplete target list makes prefetch prune good files as orphans.
+ */
+export async function heldAudioTargets(eventId: string): Promise<PrefetchTarget[] | null> {
+  const held = await readHeldBundle(eventId);
+  if (!held) return null;
+  const songAudio = Object.fromEntries(
+    held.songs.map((s) => [s.id, { path: s.audio_path ?? null, name: s.audio_name ?? null }])
+  );
+  return resolveAudioTargets(held.setlist, songAudio);
+}
+
+/**
  * Does the offline management outbox still hold a pending op for this event?
  * Exists for lib/show-run-outbox.ts's eventIsGone(): a show run entirely offline
  * on an event created offline (saveEventWrite's queued `event.create`, see
@@ -454,5 +499,6 @@ if (typeof window !== "undefined") {
     isCached: isEventBundleCached,
     warm: warmEventBundle,
     hasPendingOp: hasPendingEventOp,
+    heldTargets: heldAudioTargets,
   };
 }
