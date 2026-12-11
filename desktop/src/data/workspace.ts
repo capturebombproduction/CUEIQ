@@ -44,6 +44,15 @@ function cachedForStoredUser(): WorkspaceData | null {
   return cached && cached.user?.id === stored.id ? cached : null;
 }
 
+/** The workspace this device holds for the account still signed in here, with NO
+ *  network (desktop 0.1.53, offline package): the Shell opens on it at once instead of
+ *  waiting out getUser's 5 s on a joined-but-silent venue wifi. Synchronous (a storage
+ *  read). Exactly cachedForStoredUser - the stored-session owner check is the
+ *  shared-device privacy boundary and must stay the only way in. */
+export function readHeldWorkspace(): WorkspaceData | null {
+  return cachedForStoredUser();
+}
+
 export interface WorkspaceData {
   user: { id: string; email: string | null; name: string | null } | null;
   membership: { tenant_id: string; role: Role } | null;

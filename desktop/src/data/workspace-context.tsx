@@ -8,7 +8,20 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { COLD_OFFLINE, loadWorkspace, type WorkspaceData } from "~/data/workspace";
+import {
+  COLD_OFFLINE,
+  loadWorkspace,
+  readHeldWorkspace,
+  type WorkspaceData,
+} from "~/data/workspace";
+
+function sameWorkspace(a: WorkspaceData, b: WorkspaceData): boolean {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
 
 type WorkspaceCtx = {
   loading: boolean;
@@ -26,22 +39,40 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     loading: boolean;
     ws: WorkspaceData | null;
     coldOffline: boolean;
-  }>({
-    loading: true,
-    ws: null,
-    coldOffline: false,
+  }>(() => {
+    // The workspace this device holds for the account signed in here opens the Shell at
+    // once (0.1.53); the read below still runs and brings it up to date. Nothing held (a
+    // fresh install, another account's copy) → the loading state, exactly as before.
+    const held = readHeldWorkspace();
+    return held
+      ? { loading: false, ws: held, coldOffline: false }
+      : { loading: true, ws: null, coldOffline: false };
   });
 
   const reload = useCallback(() => {
-    setState((s) => ({ ...s, loading: true }));
+    // With a workspace on screen the read is a quiet refresh: never back to the loading
+    // state (the Shell would unmount every page for it).
+    setState((s) => (s.ws ? s : { ...s, loading: true }));
     loadWorkspace()
-      .then((ws) => setState({ loading: false, ws, coldOffline: false }))
-      .catch((e: unknown) =>
-        setState({
+      .then((ws) =>
+        setState((s) => ({
           loading: false,
-          ws: null,
-          coldOffline: e instanceof Error && e.message === COLD_OFFLINE,
-        })
+          // an answer equal to what is shown keeps the same object - nothing re-renders
+          ws: s.ws && sameWorkspace(s.ws, ws) ? s.ws : ws,
+          coldOffline: false,
+        }))
+      )
+      .catch((e: unknown) =>
+        setState((s) =>
+          // a failed refresh leaves the workspace on screen standing
+          s.ws
+            ? { ...s, loading: false }
+            : {
+                loading: false,
+                ws: null,
+                coldOffline: e instanceof Error && e.message === COLD_OFFLINE,
+              }
+        )
       );
   }, []);
 
