@@ -23,6 +23,7 @@ import { TitleSlab } from "@/components/title-slab";
 import { DuplicateEventButton } from "@/components/event/duplicate-event-button";
 import { DeleteEventButton } from "@/components/event/delete-event-button";
 import { DeviceStorage } from "@/components/event/device-storage";
+import { DeviceShows, type DeviceShowRow } from "@/components/event/device-shows";
 import { DeadlineChip } from "@/components/event/deadline-chip";
 import { dateParts } from "@/components/event/date-parts";
 // The band colour as the triplet `.date-tile` reads; a missing or garbled colour
@@ -299,6 +300,9 @@ function PastRow({
 type EventCacheBridge = {
   isCached: (eventId: string) => boolean;
   warm: (eventId: string) => Promise<boolean>;
+  /** The audio targets of the copy THIS device holds (null = none held). Display only: a held
+   *  copy can be older than the server, so its list must never steer a prepare (see heldReadiness). */
+  heldTargets?: (eventId: string) => Promise<PrefetchTarget[] | null>;
 };
 const eventCache = (): EventCacheBridge | undefined =>
   typeof window === "undefined"
@@ -497,7 +501,7 @@ export function EventsList({
   const [targetsByEvent, setTargetsByEvent] = useState<
     Record<string, PrefetchTarget[]>
   >({});
-  const [bulk, setBulk] = useState<{ done: number; total: number; auto?: boolean } | null>(null);
+  const [bulk, setBulk] = useState<{ done: number; total: number; auto?: boolean; ids?: string[] } | null>(null);
   // An auto-prepare stops between files when this page goes away (sign-out, a page change):
   // nobody asked for it, so it must not keep pulling in the background of another screen.
   const alive = useRef(true);
@@ -601,6 +605,44 @@ export function EventsList({
     }
   }, [items, native]);
 
+  // The same badge from what THIS device holds, with no network (0.1.53, offline package
+  // STEP 8). computeReadiness needs two server reads, so at a venue whose wifi is dead - or
+  // hangs - every badge and the "On This Device" block stayed empty exactly when they matter.
+  // The held copy's setlist + the IndexedDB files answer in milliseconds. DISPLAY ONLY: a held
+  // copy can be older than the server, so this never feeds targetsByEvent / notReadyIds /
+  // prepare (an incomplete target list makes prefetch prune good files as orphans, above).
+  // Shows this device holds no copy of get no entry. A real answer wins wherever there is one.
+  const [heldReadiness, setHeldReadiness] = useState<Record<string, EventReadiness>>({});
+  const heldRun = useRef(0);
+  const computeHeldReadiness = useCallback(async () => {
+    if (!native) return;
+    const heldTargets = eventCache()?.heldTargets;
+    if (!heldTargets) return;
+    const run = ++heldRun.current;
+    const today = todayKey();
+    const wanted = items.filter((e) => e.group_id && (!e.event_date || e.event_date >= today));
+    const out: Record<string, EventReadiness> = {};
+    try {
+      await Promise.all(
+        wanted.map(async (e) => {
+          const targets = await heldTargets(e.id).catch(() => null);
+          if (!targets) return;
+          const r =
+            targets.length > 0 ? await getReadiness(e.id, targets) : { total: 0, ready: 0 };
+          out[e.id] = { ready: r.ready, total: r.total, data: true };
+        })
+      );
+    } catch {
+      return; // best-effort - no badge on failure, as before
+    }
+    // an older pass (the list before the fresh one landed) must not overwrite a newer one
+    if (run === heldRun.current) setHeldReadiness(out);
+  }, [items, native]);
+  const shownReadiness = useCallback(
+    (id: string): EventReadiness | undefined => readiness[id] ?? heldReadiness[id],
+    [readiness, heldReadiness]
+  );
+
   // Shows still missing something across all upcoming dates — files OR the event
   // bundle — and a one-tap "prepare them all".
   const notReadyIds = useMemo(
@@ -642,9 +684,9 @@ export function EventsList({
           // counter can't overshoot)
           return n + (todoSet.has(id) && r ? r.total - r.ready : 0) + (cache ? 1 : 0);
         }, 0);
-        setBulk(auto ? { done: 0, total: grandTotal, auto } : { done: 0, total: grandTotal });
+        setBulk(auto ? { done: 0, total: grandTotal, auto, ids: todo } : { done: 0, total: grandTotal, ids: todo });
         const progress = (d: number) =>
-          setBulk(auto ? { done: d, total: grandTotal, auto } : { done: d, total: grandTotal });
+          setBulk(auto ? { done: d, total: grandTotal, auto, ids: todo } : { done: d, total: grandTotal, ids: todo });
         let done = 0;
         let failed = 0;
         let noRoom = false;
@@ -733,6 +775,18 @@ export function EventsList({
     };
   }, [computeReadiness, native]);
 
+  // The held answer: on mount / a new list, on return to the window, and when a prepare's
+  // own pass ends (bulk back to null) - the network one may never come back at the venue.
+  useEffect(() => {
+    if (!native || bulk) return;
+    void computeHeldReadiness();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void computeHeldReadiness();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [computeHeldReadiness, native, bulk]);
+
   // ---- the hero (spec §G.1) — plain values, no hooks below this line ----
   const days = nextShow?.event_date ? daysUntil(nextShow.event_date) : null;
   // The day word before the show's date counts to the CALL: a show called the evening
@@ -786,6 +840,33 @@ export function EventsList({
         )}
       </button>
     ) : null;
+  // "On This Device": the shows of the next AUTO_PREPARE_DAYS this device knows about, soonest
+  // first, at most 4 - the search box does not filter it (it is about the device, not the query).
+  const deviceRows: DeviceShowRow[] = native
+    ? items
+        .filter((e) => {
+          if (!e.event_date) return false;
+          const d = daysUntil(e.event_date);
+          return d >= 0 && d <= AUTO_PREPARE_DAYS;
+        })
+        .sort(compareUpcoming)
+        .flatMap((e) => {
+          const r = shownReadiness(e.id);
+          if (!r) return [];
+          return [
+            {
+              id: e.id,
+              name: e.name ?? "",
+              event_date: e.event_date,
+              show_start_time: e.show_start_time,
+              ready: r.data && r.ready >= r.total,
+              files: { ready: r.ready, total: r.total },
+              canLive: canRunLive || !canPractice || daysUntil(e.event_date!) <= 0,
+            },
+          ];
+        })
+        .slice(0, 4)
+    : [];
   // The show the ticket above is about — its stub below need not say its deadline twice.
   const ticketId = nextShow?.event_date ? nextShow.id : null;
   const stubs = (list: EventWithGroup[]) => (
@@ -796,7 +877,7 @@ export function EventsList({
           ev={ev}
           onTicket={ev.id === ticketId}
           editable={canEditEvent(ev)}
-          readiness={readiness[ev.id]}
+          readiness={shownReadiness(ev.id)}
           onDeleted={handleDeleted}
         />
       ))}
@@ -970,6 +1051,8 @@ export function EventsList({
         </div>
       )}
 
+      {native && <DeviceShows rows={deviceRows} preparing={bulk?.ids ?? []} />}
+
       {belowHero}
 
       {!noResults && upcoming.length > 0 && (
@@ -1057,7 +1140,13 @@ export function EventsList({
       )}
 
       {native && (
-        <DeviceStorage pastEventIds={allPastIds} onChanged={computeReadiness} />
+        <DeviceStorage
+          pastEventIds={allPastIds}
+          onChanged={() => {
+            void computeHeldReadiness();
+            void computeReadiness();
+          }}
+        />
       )}
     </div>
   );
