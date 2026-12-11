@@ -187,11 +187,43 @@ describe("desktop auth gate — Quick Show is never behind the gate", () => {
 });
 
 describe("desktop auth gate — a network that never answers", () => {
-  it("shows the boot screen with a way out, then falls through to the offline pass", async () => {
+  // Until 0.1.53 a stored session waited out BOOT_SESSION_TIMEOUT_MS on the boot screen
+  // first; the boot screen and its 5 s now belong to the machine with NO stored session
+  // (the case below), and a stored session opens the gate on the first render.
+  it("a stored session opens the app on the FIRST render - no boot screen, no 5 s wait", () => {
     vi.useFakeTimers();
     seedStoredSession();
     auth.getSession.mockReturnValue(new Promise(() => {}));
 
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByTestId("shell")).toBeInTheDocument();
+    expect(screen.getByTestId("page-dashboard")).toBeInTheDocument();
+    expect(document.querySelector('[data-cueiq-screen="boot"]')).toBeNull();
+  });
+
+  it("…and the boot timer firing later changes nothing", async () => {
+    vi.useFakeTimers();
+    seedStoredSession();
+    auth.getSession.mockReturnValue(new Promise(() => {}));
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByTestId("page-dashboard")).toBeInTheDocument();
+  });
+
+  it("no stored session: the boot screen with a way out, then the login screen", async () => {
+    vi.useFakeTimers();
+    auth.getSession.mockReturnValue(new Promise(() => {}));
     render(
       <MemoryRouter initialEntries={["/"]}>
         <App />
@@ -207,22 +239,22 @@ describe("desktop auth gate — a network that never answers", () => {
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
-
-    expect(screen.getByTestId("shell")).toBeInTheDocument();
-    expect(screen.getByTestId("page-dashboard")).toBeInTheDocument();
+    expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
 
-  it("falls through to the login screen when there is no stored session either", async () => {
-    vi.useFakeTimers();
+  it("a session that was opened early and then dies (SIGNED_OUT) still wipes the cache and goes to /login", async () => {
+    seedStoredSession();
     auth.getSession.mockReturnValue(new Promise(() => {}));
     render(
       <MemoryRouter initialEntries={["/"]}>
         <App />
       </MemoryRouter>
     );
-    await act(async () => {
-      vi.advanceTimersByTime(5000);
-    });
+    expect(screen.getByTestId("page-dashboard")).toBeInTheDocument();
+    window.localStorage.removeItem(STORAGE_KEY); // auth-js removes it on a definite rejection
+    await act(async () => emitAuthEvent("SIGNED_OUT", null));
+    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    expect(cacheSpies.clearMgmtOutbox).not.toHaveBeenCalled();
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
 });

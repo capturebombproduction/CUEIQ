@@ -55,11 +55,17 @@ const SHOW_HOLD_POLL_MS = 1000;
 
 /** Watches the Supabase auth session (same backend as the web app) and gates routes. */
 function useAuth(): AuthState {
-  const [state, setState] = useState<AuthState>({
-    loading: true,
-    session: null,
-    offlineAuthed: false,
-  });
+  // A machine that holds a stored session opens the gate on the FIRST render (desktop
+  // 0.1.53, offline package): exactly the state the boot timer below reaches after its
+  // 5 s on a joined-but-silent venue wifi, without the wait. It grants nothing new - RLS
+  // and the stored session stay the only keys, and every answer after this (getSession,
+  // SIGNED_OUT and its cache wipe, the show hold) runs exactly as before. No stored
+  // session → the boot screen while getSession resolves, as before.
+  const [state, setState] = useState<AuthState>(() =>
+    getStoredSessionUser() != null
+      ? { loading: false, session: null, offlineAuthed: true }
+      : { loading: true, session: null, offlineAuthed: false }
+  );
   useEffect(() => {
     const supabase = createClient();
     let resolved = false;

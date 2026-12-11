@@ -21,6 +21,13 @@
 // deliberately the only place in the desktop tree where a timeout VALUE is judged, so
 // there is exactly one file to read before changing one.
 //
+// Since 0.1.53 (the offline package) these bounds are what a COLD device waits through:
+// a device that holds its copy (stored session, workspace, events list, show bundle)
+// opens the gate, the Shell, the dashboard and Live from disk first and lets these reads
+// catch up in the background - desktop/scripts/run-smoke.mjs "blackhole" holds that to
+// 4 s. The ceilings below are unchanged and still matter: a fresh install, a show never
+// opened here, and every read that refreshes a held copy still live inside them.
+//
 // ── the question every number here answers ────────────────────────────────────
 //
 //   How long may an operator stare at a spinner before we serve what is already

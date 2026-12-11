@@ -359,12 +359,12 @@ const SCENARIOS = [
   // the screen has to be up within BLACKHOLE_WITHIN_MS of the boot. On 0.1.52 every
   // loader is network-first and waits out its timeouts first (boot 5 s + workspace
   // 5 s + list 8 s + bundle 8 s).
-  // `optIn`: run only when --only names it or its family ("--only blackhole" runs
-  // both) - until the package turns them green they would only fail CI.
+  // On by default since the package turned them green (dashboard 18.3 s -> 0.3 s, Live
+  // 18.2 s -> 0.3 s on 2026-12-11). "--only blackhole" runs both (their `family`); a
+  // scenario marked `optIn: true` runs only when --only names it.
   {
     name: "blackhole",
     family: "blackhole",
-    optIn: true,
     what: "wifi joined but silent, the show on disk -> the dashboard at once",
     env: {
       CUEIQ_SMOKE_BLACKHOLE: "1",
@@ -378,7 +378,6 @@ const SCENARIOS = [
   {
     name: "blackhole-live",
     family: "blackhole",
-    optIn: true,
     what: "wifi joined but silent, the show on disk -> its Live screen at once",
     env: {
       CUEIQ_SMOKE_BLACKHOLE: "1",
