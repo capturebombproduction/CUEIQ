@@ -60,14 +60,14 @@ function useAuth(): AuthState {
   // 0.1.53, offline package): exactly the state the boot timer below reaches after its
   // 5 s on a joined-but-silent venue wifi, without the wait. It grants nothing new - RLS
   // and the stored session stay the only keys, and every answer after this (getSession,
-  // SIGNED_OUT and its cache wipe, the show hold) runs exactly as before. No stored
-  // session → the boot screen while getSession resolves, as before.
+  // SIGNED_OUT, the show hold) runs on its usual path. No stored session → the boot
+  // screen while getSession resolves, as before.
   // The cached show data must be this account's before anything renders over it
   // (~/data/cache-owner: a different account's copy is wiped here first).
   const [state, setState] = useState<AuthState>(() => {
     const stored = getStoredSessionUser();
     if (stored == null) return { loading: true, session: null, offlineAuthed: false };
-    adoptCacheOwner(stored.id);
+    adoptCacheOwner(stored.id, { fromStoredSession: true });
     return { loading: false, session: null, offlineAuthed: true };
   });
   useEffect(() => {
@@ -106,7 +106,7 @@ function useAuth(): AuthState {
       if (!resolved) next(null);
     }, BOOT_SESSION_TIMEOUT_MS);
     // (2026-10-25) A session that dies on its own mid-set (refresh token revoked
-    // elsewhere, a captive portal's 4xx) used to shut the gate at once: Protected
+    // elsewhere, a password change) used to shut the gate at once: Protected
     // redirected to /login, LivePage unmounted and the backing track stopped on
     // stage. While a show runs here the gate stays open as an offline pass; when the
     // show ends it is the ordinary path for a session that died on its own (/login,

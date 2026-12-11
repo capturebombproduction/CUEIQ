@@ -28,6 +28,15 @@ function urlOf(input: RequestInfo | URL): string {
   return input.url;
 }
 
+/** The PATH says auth (never a query string that happens to contain it). */
+function isAuthRequest(input: RequestInfo | URL): boolean {
+  try {
+    return new URL(urlOf(input)).pathname.includes(AUTH_PATH);
+  } catch {
+    return false;
+  }
+}
+
 /** Does this (non-ok) answer look like it came from the auth server itself? */
 export async function looksLikeAuthServer(res: Response): Promise<boolean> {
   const type = res.headers.get("content-type") ?? "";
@@ -47,7 +56,7 @@ export async function looksLikeAuthServer(res: Response): Promise<boolean> {
 export function guardAuthFetch(base: typeof fetch): typeof fetch {
   return async (input, init) => {
     const res = await base(input, init);
-    if (res.ok || !urlOf(input).includes(AUTH_PATH)) return res;
+    if (res.ok || !isAuthRequest(input)) return res;
     if (await looksLikeAuthServer(res)) return res;
     throw new TypeError(
       `CueIQ: HTTP ${res.status} on a sign-in request that did not come from the sign-in server (a venue's login-page wifi?) - treated as no network`

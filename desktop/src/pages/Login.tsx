@@ -51,7 +51,8 @@ function QueuedWorkNotice() {
 
 /** 0.1.53 (G1): a session that died on its own leaves its prepared shows on this
  *  machine, for that account only - another account signing in wipes them first
- *  (~/data/cache-owner). Say which account gets them back before a name is typed. */
+ *  (~/data/cache-owner). Say so before a name is typed: the account that was signed
+ *  in last gets them back (the screen does not name it - it has no session to ask). */
 function KeptShowsNotice() {
   const [kept] = useState(hasKeptCacheOwner);
   if (!kept) return null;

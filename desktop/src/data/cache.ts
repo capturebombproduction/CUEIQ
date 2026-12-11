@@ -6,8 +6,11 @@
 // Design rules (matches the rest of the offline suite — additive + online-safe):
 //   • ONLINE behavior is unchanged: loaders always hit Supabase and write-through
 //     to the cache. The cache is only ever READ as a fallback.
-//   • Offline reads are gated on a live auth session by the callers, so a
-//     logged-out device never shows a previous user's cached data.
+//   • Offline reads are gated on a live or stored session by the callers, and the
+//     cache belongs to ONE account (~/data/cache-owner: wiped before a different
+//     account is let in, and at a deliberate sign-out), so a shared device never
+//     shows a previous user's cached data. Most readers here do not check identity
+//     themselves - that guarantee lives in cache-owner + App.tsx's useAuth.
 //   • Best-effort: any quota / serialization error is swallowed (cache is a
 //     convenience, never load-bearing for the online path). writeCache says
 //     whether the write landed, for the one caller that must know (event bundles).
@@ -120,6 +123,20 @@ function droppableBundles(writing: string): string[] {
   return out
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1))
     .map((x) => x.key);
+}
+
+/** Make room for something OUTSIDE the cache (the owner marker, ~/data/cache-owner) the
+ *  way a full cache makes its own: drop the bundle of the longest-past show that the
+ *  quota path above may drop. true = one was dropped; false = nothing may be. */
+export function dropOneOldBundle(): boolean {
+  const [victim] = droppableBundles("");
+  if (!victim) return false;
+  try {
+    window.localStorage.removeItem(PREFIX + victim);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Is `key` cached? Presence probe only — no JSON.parse, so the dashboard can ask

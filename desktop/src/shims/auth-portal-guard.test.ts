@@ -195,3 +195,11 @@ describe("against real auth-js — a captive portal in front of GoTrue", () => {
     expect(error?.status).toBe(400);
   });
 });
+
+describe("guardAuthFetch — only the path counts", () => {
+  it("a non-auth request whose QUERY mentions /auth/v1/ is not touched", async () => {
+    const page = new Response("<html>", { status: 403, headers: { "content-type": "text/html" } });
+    const f = guardAuthFetch(async () => page);
+    expect(await f("https://p.supabase.co/rest/v1/x?next=/auth/v1/token")).toBe(page);
+  });
+});

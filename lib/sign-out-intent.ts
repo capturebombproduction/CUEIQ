@@ -4,8 +4,9 @@
 // useSignOut (components/sign-out-button.tsx), after it has asked about any queued
 // offline work. An involuntary one comes from auth-js itself whenever a token refresh
 // is rejected for good: the refresh token was revoked elsewhere (another device's
-// all-device sign-out, a password change, an admin action), or a venue's captive
-// portal answered the refresh with a 4xx page instead of letting it through.
+// all-device sign-out, a password change, an admin action). (A venue's captive portal
+// answering with a 4xx page used to be one too; the desktop client now reads that as
+// no network - desktop/src/shims/auth-portal-guard.ts.)
 //
 // The desktop wipes its offline management queue on SIGNED_OUT (desktop/src/App.tsx)
 // and that wipe has no undo, so it must only follow the deliberate kind: the person

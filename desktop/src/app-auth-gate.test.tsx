@@ -29,7 +29,7 @@ const cacheSpies = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth }) }));
-vi.mock("~/data/cache", () => ({ clearCache: cacheSpies.clearCache }));
+vi.mock("~/data/cache", () => ({ clearCache: cacheSpies.clearCache, dropOneOldBundle: () => false }));
 vi.mock("~/data/mgmt-outbox", () => ({ clearMgmtOutbox: cacheSpies.clearMgmtOutbox }));
 
 // The authenticated frame. Renders an Outlet so the nested routes below it still
@@ -313,7 +313,7 @@ describe("desktop auth gate — signing out on a shared band device", () => {
     // A real sign-out also removes the persisted session, which is what closes the
     // offline pass — model that, or the assertion below would pass for the wrong
     // reason (the gate staying open on a stale stored session).
-    window.localStorage.clear();
+    window.localStorage.removeItem(STORAGE_KEY);
     // The person pressed Sign out: useSignOut wraps its auth.signOut() in this, and
     // auth-js runs the listener INSIDE that call.
     await act(async () => {
@@ -322,6 +322,7 @@ describe("desktop auth gate — signing out on a shared band device", () => {
 
     expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
     expect(cacheSpies.clearMgmtOutbox).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem("cueiq:cache-owner")).toBe(""); // owned by nobody now
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
 
@@ -336,7 +337,7 @@ describe("desktop auth gate — signing out on a shared band device", () => {
     await boot("/");
     expect(screen.getByTestId("shell")).toBeInTheDocument();
 
-    window.localStorage.clear(); // auth-js removes the stored session before it emits
+    window.localStorage.removeItem(STORAGE_KEY); // auth-js removes the stored session before it emits
     await act(async () => {
       emitAuthEvent("SIGNED_OUT", null);
     });
@@ -393,8 +394,8 @@ describe("desktop auth gate — a session that dies mid-show", () => {
     expect(screen.getByTestId("page-live")).toBeInTheDocument();
     // Live Mode arms this while the show is begun on the sound/controlling device.
     setLiveShowActive(true);
-    // auth-js removes the stored session before it emits SIGNED_OUT
-    window.localStorage.clear();
+    // auth-js removes the stored session (its own key, nothing else) before it emits SIGNED_OUT
+    window.localStorage.removeItem(STORAGE_KEY);
   }
 
   it("keeps Live Mode mounted until the show ends, and the cache after it", async () => {
