@@ -108,6 +108,11 @@ const SMOKE_BLACKHOLE = SMOKE && process.env.CUEIQ_SMOKE_BLACKHOLE === "1";
 //                          reports whether the stored session and the cache survived.
 const SMOKE_PORTAL = SMOKE && process.env.CUEIQ_SMOKE_PORTAL === "1";
 const SMOKE_HOLD_MS = (SMOKE && Number(process.env.CUEIQ_SMOKE_HOLD_MS)) || 0;
+//   CUEIQ_SMOKE_SHOT       a .png path: the window as it stands is written there just before
+//                          the verdict (capturePage), so a person can SEE what a scenario
+//                          reached at the window's own size. A picture only - it decides
+//                          nothing, and a capture that fails is skipped in silence.
+const SMOKE_SHOT = (SMOKE && process.env.CUEIQ_SMOKE_SHOT) || "";
 const SMOKE_EXPECT_WITHIN_MS = (SMOKE && Number(process.env.CUEIQ_SMOKE_EXPECT_WITHIN_MS)) || 0;
 const SMOKE_EXPECT = process.env.CUEIQ_SMOKE_EXPECT || "";
 // What the seeded cache should surface once it is read back. Kept as env rather
@@ -3005,6 +3010,13 @@ async function createWindow() {
         unexpectedConsoleErrors: smokeUnexpectedConsoleErrors,
       };
     } finally {
+      if (SMOKE_SHOT) {
+        try {
+          fs.writeFileSync(SMOKE_SHOT, (await win.webContents.capturePage()).toPNG());
+        } catch {
+          /* a picture for a person, never part of the verdict */
+        }
+      }
       writeSmokeVerdict(verdict);
     }
   }

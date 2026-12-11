@@ -486,6 +486,11 @@ async function runScenario(s, extraEnv = {}) {
     // "prove the network is cut" probe answered "cut" with the network fully up.
     CUEIQ_SMOKE_PROBE_URL: SMOKE_SUPABASE_URL,
     ...s.env,
+    // A picture of where each scenario ended, for a person to look at (main.cjs
+    // CUEIQ_SMOKE_SHOT): CUEIQ_SMOKE_SHOT_DIR=<dir> -> <dir>/<scenario>.png.
+    ...(process.env.CUEIQ_SMOKE_SHOT_DIR
+      ? { CUEIQ_SMOKE_SHOT: path.join(process.env.CUEIQ_SMOKE_SHOT_DIR, `${s.name}.png`) }
+      : {}),
   };
   if (s.seed) {
     const seedFile = path.join(work, "seed.json");
