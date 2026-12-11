@@ -82,3 +82,40 @@ describe("desktop Login — venue work still on this machine", () => {
     expect(screen.queryByTestId("queued-work-notice")).toBeNull();
   });
 });
+
+// 0.1.53 (G1): a session that dies on its own keeps the prepared shows on this machine,
+// for that account only (~/data/cache-owner) - another account signing in wipes them.
+// So the sign-in screen says which account gets them back.
+describe("desktop Login — a signed-out account's shows still on this machine", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  function renderLogin() {
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>
+    );
+  }
+
+  it("says the old account's show data is here and that the same account gets it back", () => {
+    window.localStorage.setItem("cueiq:cache-owner", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    window.localStorage.setItem("cueiq:cache:event:1", "{}");
+    renderLogin();
+    expect(screen.getByTestId("kept-shows-notice").textContent).toBe(
+      "ข้อมูลงานของบัญชีเดิมยังอยู่ในเครื่อง — ล็อกอินบัญชีเดิมเพื่อใช้ต่อ"
+    );
+  });
+
+  it("says nothing after a deliberate sign-out (owner released) or with nothing cached", () => {
+    window.localStorage.setItem("cueiq:cache-owner", "");
+    window.localStorage.setItem("cueiq:cache:event:1", "{}");
+    renderLogin();
+    expect(screen.queryByTestId("kept-shows-notice")).toBeNull();
+  });
+
+  it("says nothing on a machine with an owner but no cached data", () => {
+    window.localStorage.setItem("cueiq:cache-owner", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    renderLogin();
+    expect(screen.queryByTestId("kept-shows-notice")).toBeNull();
+  });
+});

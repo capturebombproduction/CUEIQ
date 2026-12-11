@@ -5,6 +5,7 @@ import { StageLight } from "@/components/stage-light";
 import { QuickShowLink } from "~/components/quick-show-link";
 import { MGMT_OUTBOX_EVENT, queuedMgmtWorkCount } from "~/data/mgmt-outbox";
 import { countQueuedShowRunWork } from "@/lib/show-run-outbox";
+import { hasKeptCacheOwner } from "~/data/cache-owner";
 
 /** Venue work still on this machine when nobody is signed in. A deliberate sign-out
  *  wipes it (after asking), so anything left here belongs to a session that died on
@@ -48,6 +49,23 @@ function QueuedWorkNotice() {
   );
 }
 
+/** 0.1.53 (G1): a session that died on its own leaves its prepared shows on this
+ *  machine, for that account only - another account signing in wipes them first
+ *  (~/data/cache-owner). Say which account gets them back before a name is typed. */
+function KeptShowsNotice() {
+  const [kept] = useState(hasKeptCacheOwner);
+  if (!kept) return null;
+  return (
+    <p
+      role="status"
+      data-testid="kept-shows-notice"
+      className="rounded-[3px] bg-muted/40 px-4 py-3 text-[12.5px] text-muted-foreground ring-1 ring-border"
+    >
+      ข้อมูลงานของบัญชีเดิมยังอยู่ในเครื่อง — ล็อกอินบัญชีเดิมเพื่อใช้ต่อ
+    </p>
+  );
+}
+
 /** Mirrors the web login: the same LoginForm slab (reused verbatim) centred on the
  *  dark stage, under the same page light. Same Supabase auth → same accounts as the
  *  web app. */
@@ -63,6 +81,7 @@ export function Login() {
       <div className="w-full max-w-sm space-y-3">
         <LoginForm subtitle="Desktop · ระบบคิวโชว์ของค่าย — เข้าด้วยชื่อผู้ใช้ที่แอดมินสร้างให้" />
         <QueuedWorkNotice />
+        <KeptShowsNotice />
         {/* Show-must-go-on: the fully-local standalone show runner — no account,
             no network, everything saved on this machine (Live-Mode-grade clock). */}
         <QuickShowLink />
