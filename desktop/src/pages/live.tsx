@@ -14,26 +14,95 @@ import {
   resolveLocalOnlyCandidates,
   type SongAudioMap,
 } from "@/lib/audio-targets";
-import { loadEventBundle, type EventBundle } from "~/data/event-bundle";
+import {
+  heldBundleAt,
+  loadEventBundleStatus,
+  readHeldBundle,
+  type EventBundle,
+  type EventBundleLoad,
+} from "~/data/event-bundle";
 import { useWorkspace } from "~/data/workspace-context";
 import { ImmersiveLoading } from "~/components/immersive-loading";
 import { songSignalMap } from "@/lib/song-signal";
+import { isLiveShowActive } from "@/lib/live-guard";
+
+/** The copy on screen came off this device's disk, and the server has not confirmed it
+ *  (yet): "checking" while the network read is out, "unreachable" once it gave up. */
+type HeldNote = { at: string | null; status: "checking" | "unreachable" };
+
+type PageState = {
+  loading: boolean;
+  bundle: EventBundle | null;
+  held: HeldNote | null;
+};
+
+/**
+ * What the page shows once the NETWORK read settles (offline package, 0.1.53).
+ *
+ * Nothing from disk on screen → exactly today's behaviour: whatever the loader answered.
+ * A held copy on screen →
+ *   • a server bundle: take it (readiness card, name, song signal follow the server) -
+ *     unless a show is running on this device, which keeps what it has: LiveMode heals
+ *     its own setlist through its refetch, and a running show is never touched;
+ *   • the server PROVED the show gone / not ours (null, not unreachable): the dead end -
+ *     again never while a show runs;
+ *   • anything else (unreachable, the cache again): keep the held copy, say so.
+ * LiveMode is never remounted by any of this (no key): it reads its seeds once at mount.
+ */
+function settle(prev: PageState, res: EventBundleLoad): PageState {
+  if (!prev.held) return { loading: false, bundle: res.bundle, held: null };
+  if (res.bundle && !res.bundle.fromCache) {
+    return isLiveShowActive() ? { ...prev, held: null } : { loading: false, bundle: res.bundle, held: null };
+  }
+  if (!res.bundle && !res.unreachable) {
+    return isLiveShowActive() ? { ...prev, held: null } : { loading: false, bundle: null, held: null };
+  }
+  return { ...prev, held: { ...prev.held, status: "unreachable" } };
+}
+
+function keptAt(at: string | null): string {
+  if (!at) return "";
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  return ` (เก็บเมื่อ ${d.toLocaleString("th-TH", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Bangkok",
+  })})`;
+}
 
 export function LivePage() {
   const { id } = useParams<{ id: string }>();
   const { ws } = useWorkspace();
-  const [state, setState] = useState<{ loading: boolean; bundle: EventBundle | null }>({
-    loading: true,
-    bundle: null,
-  });
+  const [state, setState] = useState<PageState>({ loading: true, bundle: null, held: null });
 
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    setState({ loading: true, bundle: null });
-    loadEventBundle(id)
-      .then((bundle) => alive && setState({ loading: false, bundle }))
-      .catch(() => alive && setState({ loading: false, bundle: null }));
+    /** The network read has answered: from then on the held read is old news. */
+    let settled = false;
+    setState({ loading: true, bundle: null, held: null });
+    // The copy on disk first (milliseconds, no network) - on a joined-but-silent venue
+    // wifi the network read below waits out 8 s + 20 s before it gives up.
+    readHeldBundle(id)
+      .then((bundle) => {
+        if (!alive || settled || !bundle) return;
+        setState({ loading: false, bundle, held: { at: heldBundleAt(id), status: "checking" } });
+      })
+      .catch(() => {});
+    loadEventBundleStatus(id)
+      .then((res) => {
+        if (!alive) return;
+        settled = true;
+        setState((prev) => settle(prev, res));
+      })
+      .catch(() => {
+        if (!alive) return;
+        settled = true;
+        setState((prev) => settle(prev, { bundle: null, unreachable: true }));
+      });
     return () => {
       alive = false;
     };
@@ -94,6 +163,16 @@ export function LivePage() {
           40dvh, scrolling inside itself. At `stage` the 30dvh cap on this same element
           takes over (it wins: variants come after the plain utility). */}
       <div className="px-4 pt-3 empty:hidden max-h-[40dvh] overflow-y-auto stage:max-h-[30dvh] stage:shrink-0 stage:overflow-y-auto stage:px-5">
+        {/* The copy on screen is this device's own (0.1.53): one quiet line until the
+            server confirms it, inside the card's strip so the stage board keeps its
+            one-screen layout. */}
+        {state.held && (
+          <p data-testid="live-held-note" className="pb-2 text-xs text-muted-foreground">
+            {state.held.status === "checking"
+              ? `เปิดจากข้อมูลในเครื่อง${keptAt(state.held.at)} · กำลังเช็กข้อมูลล่าสุด…`
+              : `ยังต่อเซิร์ฟเวอร์ไม่ได้ — ใช้ข้อมูลในเครื่อง${keptAt(state.held.at)}`}
+          </p>
+        )}
         <ShowReadinessCheck
           eventId={event.id}
           targets={audioTargets}

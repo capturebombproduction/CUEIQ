@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { makePerms } from "@/lib/permissions";
 import type { EventRow, Group, SetlistItem, Song } from "@/lib/types";
@@ -40,10 +40,32 @@ const h = vi.hoisted(() => ({
   live: [] as Record<string, unknown>[],
   /** The load never answers — a joined-but-black-holed venue network. */
   hang: false,
+  /** What this device holds on disk for the show (readHeldBundle), null = nothing. */
+  held: null as unknown,
+  /** When set, the network read's answer is this promise (a test settles it by hand). */
+  net: null as Promise<unknown> | null,
+  /** When set, the held read's answer is this promise. */
+  heldRead: null as Promise<unknown> | null,
+  /** isLiveShowActive() - a sounding show runs on this device. */
+  active: false,
+  /** How many times the mocked Live Mode MOUNTED (not rendered). */
+  mounts: 0,
 }));
 
 vi.mock("~/data/event-bundle", () => ({
   loadEventBundle: vi.fn(() => (h.hang ? new Promise(() => {}) : Promise.resolve(h.bundle))),
+  loadEventBundleStatus: vi.fn(
+    () =>
+      h.net ??
+      (h.hang ? new Promise(() => {}) : Promise.resolve({ bundle: h.bundle, unreachable: false }))
+  ),
+  readHeldBundle: vi.fn(() => h.heldRead ?? Promise.resolve(h.held)),
+  heldBundleAt: vi.fn(() => "2026-12-10T11:05:00.000Z"),
+}));
+
+vi.mock("@/lib/live-guard", async (orig) => ({
+  ...(await orig<typeof import("@/lib/live-guard")>()),
+  isLiveShowActive: () => h.active,
 }));
 
 vi.mock("~/data/workspace-context", () => ({
@@ -62,12 +84,20 @@ vi.mock("@/components/event/show-readiness-check", () => ({
 
 // `live-root` is the real root's class (pinned in components/event/live-mode.test.tsx):
 // the page sizes Live Mode through it at stage size.
-vi.mock("@/components/event/live-mode", () => ({
-  LiveMode: (props: Record<string, unknown>) => {
-    h.live.push(props);
-    return <div data-testid="live-mode" className="live-root" />;
-  },
-}));
+vi.mock("@/components/event/live-mode", async () => {
+  const { useState } = await vi.importActual<typeof import("react")>("react");
+  return {
+    LiveMode: (props: Record<string, unknown>) => {
+      // a lazy initialiser runs once per MOUNT - how "never remounted" is counted
+      useState(() => {
+        h.mounts++;
+        return 0;
+      });
+      h.live.push(props);
+      return <div data-testid="live-mode" className="live-root" />;
+    },
+  };
+});
 
 import { LivePage } from "./live";
 
@@ -210,6 +240,11 @@ beforeEach(() => {
   h.readiness = [];
   h.live = [];
   h.hang = false;
+  h.held = null;
+  h.net = null;
+  h.heldRead = null;
+  h.active = false;
+  h.mounts = 0;
 });
 
 describe("desktop Show Runner — what the preflight is actually handed", () => {
@@ -361,6 +396,136 @@ describe("desktop Show Runner — while the show is still loading", () => {
     const back = screen.getByRole("link", { name: /กลับ/ });
     expect(back.getAttribute("href")).toBe(`/events/${EVENT_ID}`);
     expect(screen.getByRole("link", { name: /Quick Show/ }).getAttribute("href")).toBe("/my-show");
+    expect(screen.queryByTestId("live-mode")).not.toBeInTheDocument();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OPEN FROM DISK FIRST (desktop 0.1.53, the offline package, step 3)
+//
+// The venue wifi is joined and silent: navigator.onLine is true, so the loader is
+// network-first and waits out 8 s + 20 s before it falls back to the bundle that was
+// on disk all along. The page now renders the held copy at once and lets the network
+// read catch up - without ever remounting Live Mode (it reads its seeds at mount and
+// heals its own setlist through its refetch) and without ever touching a running show.
+// ─────────────────────────────────────────────────────────────────────────────
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const HELD: EventBundle = {
+  ...BUNDLE,
+  setlist: [row({ id: "row-held", title: "Held Song", song_id: "song-1", sort_order: 0 })],
+  fromCache: true,
+};
+
+describe("desktop Show Runner — opens from this device's copy first", () => {
+  it("network hangs for ever + a held copy → Live Mode is up from the held setlist, with the quiet line", async () => {
+    h.hang = true;
+    h.held = HELD;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    expect((h.live[h.live.length - 1].items as SetlistItem[]).map((r) => r.id)).toEqual(["row-held"]);
+    expect(screen.getByTestId("live-held-note").textContent).toMatch(/^เปิดจากข้อมูลในเครื่อง \(เก็บเมื่อ .+\) · กำลังเช็กข้อมูลล่าสุด…$/);
+    expect(screen.queryByText("กำลังโหลดโชว์…")).not.toBeInTheDocument();
+  });
+
+  it("then a DIFFERENT server bundle → the readiness card follows the server, Live Mode is not remounted, the line goes", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = HELD;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-held"]);
+
+    await act(async () => net.resolve({ bundle: BUNDLE, unreachable: false }));
+    expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-playable"]);
+    expect(h.live[h.live.length - 1].eventName).toBe("Summer Live");
+    expect(h.mounts).toBe(1);
+    expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
+  });
+
+  it("…but while a show RUNS on this device the server bundle is dropped: the page keeps what Live Mode started on", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = HELD;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    h.active = true;
+    await act(async () => net.resolve({ bundle: BUNDLE, unreachable: false }));
+    expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-held"]);
+    expect(h.mounts).toBe(1);
+    expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
+  });
+
+  it("the server PROVES the show gone → the dead end; never while a show runs", async () => {
+    let net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = HELD;
+    const first = renderLive();
+    await screen.findByTestId("live-mode");
+    await act(async () => net.resolve({ bundle: null, unreachable: false }));
+    expect(first.container.querySelector('a[href="/dashboard"]')).not.toBeNull();
+    expect(screen.queryByTestId("live-mode")).not.toBeInTheDocument();
+    first.unmount();
+
+    net = deferred<unknown>();
+    h.net = net.promise;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    h.active = true;
+    await act(async () => net.resolve({ bundle: null, unreachable: false }));
+    expect(screen.getByTestId("live-mode")).toBeInTheDocument();
+    expect(h.mounts).toBe(2); // one per render above, none from the answer
+  });
+
+  it("the network read gives up (cache again / unreachable) → the held copy stays, the line says so", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = HELD;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    await act(async () => net.resolve({ bundle: { ...BUNDLE, fromCache: true }, unreachable: true }));
+    expect((h.live[h.live.length - 1].items as SetlistItem[]).map((r) => r.id)).toEqual(["row-held"]);
+    expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-held"]);
+    expect(screen.getByTestId("live-held-note").textContent).toMatch(/^ยังต่อเซิร์ฟเวอร์ไม่ได้ — ใช้ข้อมูลในเครื่อง/);
+  });
+
+  it("nothing held → today's loading screen until the network answers, and no line after", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    renderLive();
+    await act(async () => {});
+    expect(screen.getByText("กำลังโหลดโชว์…")).toBeInTheDocument();
+    await act(async () => net.resolve({ bundle: BUNDLE, unreachable: false }));
+    expect(screen.getByTestId("live-mode")).toBeInTheDocument();
+    expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
+  });
+
+  it("a held read slower than the network is ignored - the server answer is never replaced by the older copy", async () => {
+    const held = deferred<unknown>();
+    h.heldRead = held.promise;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    await act(async () => held.resolve(HELD));
+    expect((h.live[h.live.length - 1].items as SetlistItem[]).map((r) => r.id)).toEqual([
+      "row-playable",
+      "row-orphan",
+      "row-ghost",
+    ]);
+    expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
+  });
+
+  it("another band's held copy still hits the permission branch", async () => {
+    h.hang = true;
+    h.held = HELD;
+    h.ws = memberOf("some-other-band");
+    const { container } = renderLive();
+    await vi.waitFor(() => {
+      expect(container.querySelector('a[href="/dashboard"]')).not.toBeNull();
+    });
     expect(screen.queryByTestId("live-mode")).not.toBeInTheDocument();
   });
 });
