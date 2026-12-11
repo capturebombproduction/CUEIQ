@@ -412,6 +412,27 @@ describe("loadEventBundleStatus — the two answers that used to be one null", (
     });
   });
 
+  it("an empty row read while the token was down is not a deletion, even if the token is back a moment later (hunt 14)", async () => {
+    // auth-js remembers a failed refresh for 60 s and sends requests with the anon key meanwhile
+    // (RLS answers anon with an empty row). If that minute ends between the read and the session
+    // check, the check says "live" about a read that was NOT ours - and Live/Event swapped the
+    // device's copy for "ไม่พบงานนี้". The read must have carried the token too.
+    seedBundleCache();
+    let tokenBack = false;
+    const live = supa.auth.session;
+    supa.auth.getSession.mockImplementation(() =>
+      Promise.resolve({ data: { session: tokenBack ? live : null }, error: null })
+    );
+    supa.setTable("events", () => {
+      tokenBack = true; // the cooldown ends right after the anon read went out
+      return ok([]);
+    });
+
+    // the device's copy, never the dead end
+    const res = await loadEventBundleStatus(EVENT_ID);
+    expect(res.bundle?.event.name).toBe("cached show");
+  });
+
   it("does NOT flag a healthy load", async () => {
     const { bundle, unreachable } = await loadEventBundleStatus(EVENT_ID);
 

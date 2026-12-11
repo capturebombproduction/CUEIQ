@@ -222,6 +222,12 @@ export async function loadEventBundleStatus(eventId: string): Promise<EventBundl
   // bundle for this event from cache (null if it was never opened online).
   if (isOffline()) return servedFromCache();
 
+  // Was the session live as the read below went out? supabase-js picks the token for the
+  // request the same way (getSession at send time), so this sees what the read carried. Asked
+  // only after the fact, an anon read during auth-js's 60 s failed-refresh cooldown could be
+  // vouched for by a session that came back a moment later (hunt 14). Bounded like the check
+  // below, and running alongside the read: it adds no wait to the open.
+  const sessionAtRead = withTimeout(hasLiveSession(), EVENT_BUNDLE_SESSION_TIMEOUT_MS);
   let eventRes;
   try {
     // A request that NEVER answers is the same situation as one that fails, so it
@@ -249,8 +255,11 @@ export async function loadEventBundleStatus(eventId: string): Promise<EventBundl
     // getSession() can itself attempt a token refresh over the same dead network,
     // so bound it too: a timeout means "we could NOT prove the session is live",
     // which is precisely the case this guard already refuses to call a deletion.
-    const proven = await withTimeout(hasLiveSession(), EVENT_BUNDLE_SESSION_TIMEOUT_MS);
-    const reallyGone = !eventRes.error && proven === true;
+    const [provenAtRead, proven] = await Promise.all([
+      sessionAtRead,
+      withTimeout(hasLiveSession(), EVENT_BUNDLE_SESSION_TIMEOUT_MS),
+    ]);
+    const reallyGone = !eventRes.error && provenAtRead === true && proven === true;
     if (!reallyGone) return servedFromCache();
     // Proven gone. The overlay may still synthesize a pending offline create.
     return { bundle: (await withPendingOverlay(null, eventId)).bundle, unreachable: false };

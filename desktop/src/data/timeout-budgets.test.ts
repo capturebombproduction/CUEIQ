@@ -77,6 +77,7 @@ import { RUN_ORDER_TIMEOUT_MS } from "./run-order";
 import { SONG_LIBRARY_TIMEOUT_MS } from "./song-library";
 import { WORKSPACE_AUTH_TIMEOUT_MS, WORKSPACE_READ_TIMEOUT_MS } from "./workspace";
 import { RUNSEQ_CARD_SESSION_TIMEOUT_MS, RUNSEQ_CARD_TIMEOUT_MS } from "../pages/event";
+import { AUTH_FETCH_TIMEOUT_MS } from "../shims/auth-portal-guard";
 
 // ── ceilings, by kind of wait ─────────────────────────────────────────────────
 
@@ -184,6 +185,17 @@ const BUDGETS: readonly Budget[] = [
       "app's read path, and deliberately so, because a congested hotspot answering in 9s is " +
       "working and must be allowed to deliver the show. Three single-read budgets is where " +
       "that argument runs out.",
+  },
+  {
+    name: "AUTH_FETCH_TIMEOUT_MS",
+    ms: AUTH_FETCH_TIMEOUT_MS,
+    ceilingMs: SINGLE_READ_CEILING_MS,
+    ceilingName: "SINGLE_READ_CEILING_MS",
+    why:
+      "ONE request to the sign-in server (a token refresh, /logout, a sign-in) - a single read. " +
+      "It sits UNDER the screen bounds (WORKSPACE_AUTH_TIMEOUT_MS etc. still cap every screen), so " +
+      "it joins no path total; it only stops auth-js waiting on the OS's TCP give-up for a " +
+      "deliberate Sign out or a sign-in on a joined-but-silent wifi (hunt 14).",
   },
   {
     name: "EVENT_BUNDLE_SESSION_TIMEOUT_MS",

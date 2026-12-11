@@ -19,6 +19,11 @@
 // answer carries may be hidden from the renderer by CORS.
 
 const AUTH_PATH = "/auth/v1/";
+/** An auth request that hears nothing for this long fails like a dead network (hunt 14). A
+ *  joined-but-silent venue wifi never answers and auth-js has no clock of its own: a deliberate
+ *  Sign out (a token refresh, then /logout) and a sign-in waited on the OS's TCP give-up, attempt
+ *  after attempt. A real auth answer takes well under a second. */
+export const AUTH_FETCH_TIMEOUT_MS = 10_000;
 /** Any one of these in a JSON error body = the auth server (or its gateway) spoke. */
 const AUTH_ERROR_FIELDS = ["code", "error_code", "msg", "message", "error", "error_description"];
 
@@ -51,12 +56,41 @@ export async function looksLikeAuthServer(res: Response): Promise<boolean> {
   return AUTH_ERROR_FIELDS.some((f) => f in body);
 }
 
+/** The request, failed like a dead network (a TypeError) once AUTH_FETCH_TIMEOUT_MS passes with
+ *  no answer - aborted too, and rejected even by a fetch that ignores the abort. A caller's own
+ *  signal still aborts it. */
+async function withAuthClock(base: typeof fetch, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const clock = new AbortController();
+  const own = init?.signal;
+  const onOwnAbort = () => clock.abort(own?.reason);
+  if (own?.aborted) clock.abort(own.reason);
+  else own?.addEventListener("abort", onOwnAbort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new TypeError(
+          `CueIQ: no answer from the sign-in server in ${AUTH_FETCH_TIMEOUT_MS / 1000} s (a joined-but-silent wifi?) - treated as no network`
+        )
+      );
+      clock.abort();
+    }, AUTH_FETCH_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([base(input, { ...init, signal: clock.signal }), timedOut]);
+  } finally {
+    clearTimeout(timer);
+    own?.removeEventListener("abort", onOwnAbort);
+  }
+}
+
 /** Wrap a fetch so an auth request answered by something that is not the auth server
  *  (a captive portal) fails like a network error instead of a rejection. */
 export function guardAuthFetch(base: typeof fetch): typeof fetch {
   return async (input, init) => {
-    const res = await base(input, init);
-    if (res.ok || !isAuthRequest(input)) return res;
+    if (!isAuthRequest(input)) return base(input, init);
+    const res = await withAuthClock(base, input, init);
+    if (res.ok) return res;
     if (await looksLikeAuthServer(res)) return res;
     throw new TypeError(
       `CueIQ: HTTP ${res.status} on a sign-in request that did not come from the sign-in server (a venue's login-page wifi?) - treated as no network`

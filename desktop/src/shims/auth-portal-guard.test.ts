@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClient as realCreateClient, type SupabaseClient } from "@supabase/supabase-js";
 import { SMOKE_WORLD, startSmokeBackend } from "../../scripts/smoke-backend.mjs";
-import { guardAuthFetch, looksLikeAuthServer } from "./auth-portal-guard";
+import { AUTH_FETCH_TIMEOUT_MS, guardAuthFetch, looksLikeAuthServer } from "./auth-portal-guard";
 
 const captured = vi.hoisted(() => ({ options: null as null | { global?: { fetch?: typeof fetch } } }));
 vi.mock("@supabase/supabase-js", async (importOriginal) => {
@@ -201,5 +201,58 @@ describe("guardAuthFetch — only the path counts", () => {
     const page = new Response("<html>", { status: 403, headers: { "content-type": "text/html" } });
     const f = guardAuthFetch(async () => page);
     expect(await f("https://p.supabase.co/rest/v1/x?next=/auth/v1/token")).toBe(page);
+  });
+});
+
+// Hunt 14: a joined-but-silent venue wifi never answers. auth-js has no timeout of its own, so a
+// deliberate Sign out (its token refresh, then /logout) and a sign-in waited on the operating
+// system's TCP give-up, attempt after attempt. An auth request that hears nothing for
+// AUTH_FETCH_TIMEOUT_MS now fails like a dead network: auth-js keeps the session (retryable)
+// and Sign out reaches its no-network fallback.
+describe("guardAuthFetch — a network that never answers", () => {
+  afterEach(() => vi.useRealTimers());
+  const silent = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    })
+  );
+
+  it("an auth request that hears nothing fails like a dead network, and the request is aborted", async () => {
+    vi.useFakeTimers();
+    const f = guardAuthFetch(silent as unknown as typeof fetch);
+    const p = f("https://x.supabase.co/auth/v1/token?grant_type=refresh_token", { method: "POST" });
+    const settled = vi.fn();
+    p.then(settled, settled);
+    await vi.advanceTimersByTimeAsync(AUTH_FETCH_TIMEOUT_MS - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    await expect(p).rejects.toBeInstanceOf(TypeError);
+    const signal = silent.mock.calls[silent.mock.calls.length - 1]?.[1]?.signal;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("…even when the network ignores the abort", async () => {
+    vi.useFakeTimers();
+    const deaf = () => new Promise<Response>(() => {});
+    const p = guardAuthFetch(deaf as unknown as typeof fetch)("https://x.supabase.co/auth/v1/logout?scope=local", { method: "POST" });
+    p.catch(() => {});
+    await vi.advanceTimersByTimeAsync(AUTH_FETCH_TIMEOUT_MS + 1);
+    await expect(p).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("a caller's own abort still reaches the request", async () => {
+    const ac = new AbortController();
+    const p = guardAuthFetch(silent as unknown as typeof fetch)("https://x.supabase.co/auth/v1/user", { signal: ac.signal });
+    ac.abort();
+    await expect(p).rejects.toThrow();
+  });
+
+  it("non-auth requests get no clock (PostgREST / storage have their own budgets)", async () => {
+    vi.useFakeTimers();
+    const p = guardAuthFetch(silent as unknown as typeof fetch)("https://x.supabase.co/rest/v1/events?select=*");
+    const settled = vi.fn();
+    p.then(settled, settled);
+    await vi.advanceTimersByTimeAsync(AUTH_FETCH_TIMEOUT_MS * 3);
+    expect(settled).not.toHaveBeenCalled();
   });
 });

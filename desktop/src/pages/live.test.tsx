@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { makePerms } from "@/lib/permissions";
 import type { EventRow, Group, SetlistItem, Song } from "@/lib/types";
@@ -100,6 +100,7 @@ vi.mock("@/components/event/live-mode", async () => {
 });
 
 import { LivePage } from "./live";
+import { loadEventBundleStatus } from "~/data/event-bundle";
 
 const EVENT_ID = "ev-1";
 const GROUP_ID = "band-1";
@@ -505,6 +506,58 @@ describe("desktop Show Runner — opens from this device's copy first", () => {
     expect((h.live[h.live.length - 1].items as SetlistItem[]).map((r) => r.id)).toEqual(["row-held"]);
     expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-held"]);
     expect(screen.getByTestId("live-held-note").textContent).toMatch(/^ยังต่อเซิร์ฟเวอร์ไม่ได้ — ใช้ข้อมูลในเครื่อง/);
+  });
+
+  it("opened on a dead network, the network comes back → it asks again, and the card follows the server (hunt 14)", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = HELD;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    await act(async () => net.resolve({ bundle: null, unreachable: true }));
+    expect(screen.getByTestId("live-held-note").textContent).toMatch(/^ยังต่อเซิร์ฟเวอร์ไม่ได้/);
+    const asked = vi.mocked(loadEventBundleStatus).mock.calls.length;
+
+    h.net = Promise.resolve({ bundle: BUNDLE, unreachable: false });
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument());
+    expect(vi.mocked(loadEventBundleStatus).mock.calls.length).toBe(asked + 1);
+    expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-playable"]);
+    expect(h.mounts).toBe(2);
+
+    // the server has answered: a later 'online' asks nothing more
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(vi.mocked(loadEventBundleStatus).mock.calls.length).toBe(asked + 1);
+  });
+
+  it("…and an answer from that second ask never blanks a page the server already filled", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = HELD;
+    renderLive();
+    await screen.findByTestId("live-mode");
+    await act(async () => net.resolve({ bundle: null, unreachable: true }));
+    // the wifi flaps: two asks out at once
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    h.net = first.promise;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    h.net = second.promise;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    // the first brings the server's show; the second lands later with an anon-looking "gone"
+    await act(async () => first.resolve({ bundle: BUNDLE, unreachable: false }));
+    expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
+    await act(async () => second.resolve({ bundle: null, unreachable: false }));
+    expect(screen.getByTestId("live-mode")).toBeInTheDocument();
+    expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-playable"]);
   });
 
   it("nothing held → today's loading screen until the network answers, and no line after", async () => {

@@ -352,6 +352,15 @@ export const AUTO_PREPARE_RETRY_MS = 10 * 60_000;
  *  "พร้อม" anyway: a joined-but-silent venue wifi keeps navigator.onLine true and the reads
  *  hang, and there the device's own copy is all there is (the list read's 8 s + the session's 2 s). */
 export const HELD_CHECK_GRACE_MS = 10_000;
+/** "On This Device" lists at most 4 shows, soonest first. The block is drawn only when one of
+ *  them is ready, so four nearer shows still missing a file hid a ready fifth - the one this
+ *  laptop could actually run (hunt 14). Then the 4th place goes to the first ready show. */
+function firstFourKeepingAReady(rows: DeviceShowRow[]): DeviceShowRow[] {
+  const four = rows.slice(0, 4);
+  if (four.some((r) => r.ready)) return four;
+  const ready = rows.find((r) => r.ready);
+  return ready ? [...rows.slice(0, 3), ready] : four;
+}
 /** When this device last ran a prepare (auto or the button) for each show. Module-level, like
  *  lastBundleRefresh: the dashboard remounts on every visit. */
 const lastPrepareAttempt = new Map<string, number>();
@@ -869,7 +878,7 @@ export function EventsList({
   const deviceOffline = typeof navigator !== "undefined" && navigator.onLine === false;
   const checked = (id: string) => readiness[id] != null || deviceOffline || heldCheckGaveUp;
   const deviceRows: DeviceShowRow[] = native
-    ? items
+    ? firstFourKeepingAReady(items
         .filter((e) => {
           if (!e.event_date) return false;
           const d = daysUntil(e.event_date);
@@ -891,8 +900,7 @@ export function EventsList({
               canLive: canRunLive || !canPractice || daysUntil(e.event_date!) <= 0,
             },
           ];
-        })
-        .slice(0, 4)
+        }))
     : [];
   // The show the ticket above is about — its stub below need not say its deadline twice.
   const ticketId = nextShow?.event_date ? nextShow.id : null;

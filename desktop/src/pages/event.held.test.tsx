@@ -217,6 +217,33 @@ describe("desktop EventPage · the held copy first (offline package, step 9)", (
     expect(screen.queryByText("ลองใหม่")).toBeNull();
   });
 
+  it("opened on a dead network, the network comes back → it reads again in place and the line goes (hunt 14)", async () => {
+    h.held = bundle("B", true);
+    renderPage();
+    await screen.findByTestId("workspace");
+    await answer({ bundle: bundle("B", true), unreachable: true });
+    expect(screen.getByTestId("event-held-note").textContent).toContain("ยังต่อเซิร์ฟเวอร์ไม่ได้");
+    h.reload = bundle("C");
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(ws().getAttribute("data-label")).toBe("C"));
+    expect(screen.queryByTestId("event-held-note")).toBeNull();
+  });
+
+  it("…and a read that still cannot reach the server keeps what is on screen", async () => {
+    h.held = bundle("B", true);
+    renderPage();
+    await screen.findByTestId("workspace");
+    await answer({ bundle: bundle("B", true), unreachable: true });
+    h.reload = null;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(ws().getAttribute("data-label")).toBe("B");
+    expect(screen.getByTestId("event-held-note").textContent).toContain("ยังต่อเซิร์ฟเวอร์ไม่ได้");
+  });
+
   it("a refresh that lands while the held copy is checked is that check's answer", async () => {
     h.held = bundle("B", true);
     renderPage();

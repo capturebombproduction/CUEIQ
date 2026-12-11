@@ -2,7 +2,7 @@
 // full LiveMode component verbatim (2.5k lines of show-running + multi-device
 // audio), plus the readiness preflight and the on-device snapshot writer, driven
 // by a client-fetched bundle. This is the milestone the whole desktop pivot is for.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -109,6 +109,31 @@ export function LivePage() {
       alive = false;
     };
   }, [id]);
+
+  // Opened while the server could not be reached: ask again when the network comes back
+  // (hunt 14). Before, the quiet line stayed and the readiness card kept following the held
+  // setlist - a song the server gained meanwhile could show green with its file not here.
+  // Same settle: a running show is never touched, a different answer remounts only before
+  // one starts. Only while the held copy is still unconfirmed: an answer that lands after
+  // the server already filled the page (a flapping wifi, two asks out) changes nothing.
+  // The answer is applied even after this effect ended - it ends exactly when an answer lands
+  // (held → null) - so a route change is told apart by the id, not by a cleanup flag.
+  const routeId = useRef(id);
+  routeId.current = id;
+  const heldUnreachable = state.held?.status === "unreachable";
+  useEffect(() => {
+    if (!id || !heldUnreachable) return;
+    const askAgain = () => {
+      loadEventBundleStatus(id).then(
+        (res) => {
+          if (routeId.current === id) setState((prev) => (prev.held ? settle(prev, res) : prev));
+        },
+        () => {}
+      );
+    };
+    window.addEventListener("online", askAgain);
+    return () => window.removeEventListener("online", askAgain);
+  }, [id, heldUnreachable]);
 
   if (state.loading) {
     // Immersive route: no header to leave by while the load runs out its budgets.

@@ -199,6 +199,22 @@ describe("On This Device: the shows this laptop can run with no internet", () =>
     expect(prefetchEventAudio).not.toHaveBeenCalled();
   });
 
+  it("four nearer shows not ready and a ready fifth: the block is there, with the ready one in it", async () => {
+    setup({ online: false });
+    const five = ["d1", "d2", "d3", "d4", "d5"].map((id, i) => show(id, `2026-10-0${i + 2}`));
+    h.events = five;
+    five.forEach((ev) => hold(ev, ev.id === "d5" ? ["s1"] : ["s2"]));
+    h.onDevice = new Set([path("s1")]); // only d5's file is here
+    mount();
+    await vi.waitFor(() => expect(block()).not.toBeNull());
+    expect(rows()).toHaveLength(4);
+    const ready = rows().filter((r) => r.getAttribute("data-ready") === "true");
+    expect(ready).toHaveLength(1);
+    expect(within(ready[0]).getByText("Show d5")).toBeTruthy();
+    // still soonest first: the three nearest, then the ready one
+    expect(rows().map((r) => r.querySelector("p")?.textContent)).toEqual(["Show d1", "Show d2", "Show d3", "Show d5"]);
+  });
+
   it("nothing ready on this device → no block at all", async () => {
     setup({ online: false });
     hold(EARLY, ["s1"]); // held, but its file is not here

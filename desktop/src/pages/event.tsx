@@ -228,10 +228,15 @@ export function EventPage() {
         });
     };
     const off = onRouterRefresh(reload);
+    // The network came back: read again, in place, through the same path (hunt 14). Opened
+    // while the server could not be reached, the quiet line said so until the page was
+    // left. A read that still cannot reach it (or an anon-looking "gone") keeps the screen.
+    window.addEventListener("online", reload);
     return () => {
       alive = false;
       reloadQueued.current = false;
       off();
+      window.removeEventListener("online", reload);
     };
   }, [id]);
 
