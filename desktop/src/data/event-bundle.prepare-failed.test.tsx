@@ -79,8 +79,10 @@ const show = (id: string, date: string) => ({
   created_at: "2026-01-01T00:00:00.000Z",
   groups: { name: "Seishin Kakumei", color: null, exempt_from_deadline: false },
 });
-const UP = show("up", "2026-10-03");
-const DONE = show("done", "2026-10-10");
+// Both past the auto-prepare window (today 10-02 + AUTO_PREPARE_DAYS): this file is about
+// the BUTTON, so nothing may prepare them before the click (event-bundle.auto-prepare.test.tsx).
+const UP = show("up", "2026-10-13");
+const DONE = show("done", "2026-10-20");
 
 // What the server holds TODAY for each show: the set was re-done on the web after
 // this device last opened it.

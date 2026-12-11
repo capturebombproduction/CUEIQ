@@ -58,10 +58,10 @@ function EventUnreachable({ onRetry }: { onRetry: () => void }) {
     <div data-stage-centred className="mx-auto w-full max-w-sm space-y-6 py-16">
       <div className="space-y-1 text-center">
         <p className="text-muted-foreground">โหลดข้อมูลงานไม่สำเร็จ — อาจออฟไลน์อยู่หรือเน็ตมีปัญหา</p>
-        {/* Same instruction the dashboard's readiness badge gives, word for word —
-            see components/event/events-list.tsx. */}
+        {/* Same instruction the dashboard's readiness badge gives — see
+            components/event/events-list.tsx (7 = its AUTO_PREPARE_DAYS). */}
         <p className="text-xs text-muted-foreground">
-          เครื่องนี้ยังไม่ได้เก็บข้อมูลงานนี้ไว้ — กด ‘เตรียมทุกงานที่จะถึง’ ที่หน้างานทั้งหมด หรือเปิดงานนี้ตอนออนไลน์ 1 ครั้ง
+          เครื่องนี้ยังไม่ได้เก็บข้อมูลงานนี้ไว้ — งานใน 7 วันข้างหน้าเครื่องจะเตรียมให้เองเมื่อเปิดหน้างานทั้งหมดตอนออนไลน์ ถ้ายังไม่ครบกด ‘เตรียมทุกงานที่จะถึง’ ที่หน้านั้น หรือเปิดงานนี้ตอนออนไลน์ 1 ครั้ง
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">

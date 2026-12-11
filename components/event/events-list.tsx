@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import {
   CalendarDays,
@@ -31,6 +31,7 @@ import { bandTriplet } from "@/lib/band-triplet";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { hasLiveSession } from "@/lib/auth-session";
+import { isLiveShowActive } from "@/lib/live-guard";
 import {
   getReadiness,
   prefetchEventAudio,
@@ -128,8 +129,8 @@ function OfflineReadyBadge({ r }: { r: EventReadiness }) {
         done
           ? "ข้อมูลงานและไฟล์เพลงอยู่ในเครื่องนี้ครบแล้ว เปิดและเล่นได้แม้เน็ตหลุด"
           : bytesDone
-            ? `${r.total > 0 ? "ไฟล์เพลงครบแล้ว แต่" : ""}ยังไม่ได้เก็บข้อมูลงาน (คิวโชว์/ตาราง/ไมค์) ลงเครื่อง — กด ‘เตรียมทุกงานที่จะถึง’ หรือเปิดงานนี้ตอนออนไลน์ 1 ครั้ง`
-            : "เครื่องนี้ยังโหลดเพลงไม่ครบ — กด ‘เตรียมทุกงานที่จะถึง’ หรือเปิด Live Mode ของงานนี้แล้วกด ‘เตรียม … เพลง’"
+            ? `${r.total > 0 ? "ไฟล์เพลงครบแล้ว แต่" : ""}ยังไม่ได้เก็บข้อมูลงาน (คิวโชว์/ตาราง/ไมค์) ลงเครื่อง — งานใน ${AUTO_PREPARE_DAYS} วันข้างหน้าเครื่องจะเตรียมให้เองตอนออนไลน์ ถ้ายังไม่ครบกด ‘เตรียมทุกงานที่จะถึง’ หรือเปิดงานนี้ตอนออนไลน์ 1 ครั้ง`
+            : `เครื่องนี้ยังโหลดเพลงไม่ครบ — งานใน ${AUTO_PREPARE_DAYS} วันข้างหน้าเครื่องจะเตรียมให้เองตอนออนไลน์ ถ้ายังไม่ครบกด ‘เตรียมทุกงานที่จะถึง’ หรือเปิด Live Mode ของงานนี้แล้วกด ‘เตรียม … เพลง’`
       }
     >
       {done ? (
@@ -332,6 +333,34 @@ async function refreshHeldBundles(cache: EventCacheBridge, eventIds: string[]): 
   return behind;
 }
 
+/**
+ * Auto-prepare (desktop 0.1.53, offline package STEP 7). A show reached this laptop's disk
+ * only when someone pressed "เตรียมทุกงานที่จะถึง" or opened it online once; forget that and
+ * the venue's dead wifi meant no show. Now every not-ready show dated today … +AUTO_PREPARE_DAYS
+ * is prepared by itself once the readiness reads came back (= online, the session proven).
+ * The button stays: the retry, and the way to pull shows further out.
+ */
+export const AUTO_PREPARE_DAYS = 7;
+/** A show whose prepare failed (a full disk, a file gone from R2) is not tried again on every
+ *  return to the window - at most once per this long. */
+export const AUTO_PREPARE_RETRY_MS = 10 * 60_000;
+/** When this device last ran a prepare (auto or the button) for each show. Module-level, like
+ *  lastBundleRefresh: the dashboard remounts on every visit. */
+const lastPrepareAttempt = new Map<string, number>();
+/** Prepares running on this device. Auto starts only at 0 - also across a remount, whose old
+ *  run may still be finishing its file (a count, not a flag: an old run ending must not clear
+ *  a newer one). */
+let preparesRunning = 0;
+/** An auto-prepare that left files behind says so once per app session; the button is the retry. */
+let autoFailToastShown = false;
+
+/** Tests only: forget every attempt, the toast and an in-flight run. */
+export function resetAutoPrepareMemory(): void {
+  lastPrepareAttempt.clear();
+  preparesRunning = 0;
+  autoFailToastShown = false;
+}
+
 export function EventsList({
   events,
   editableGroupIds,
@@ -468,7 +497,16 @@ export function EventsList({
   const [targetsByEvent, setTargetsByEvent] = useState<
     Record<string, PrefetchTarget[]>
   >({});
-  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
+  const [bulk, setBulk] = useState<{ done: number; total: number; auto?: boolean } | null>(null);
+  // An auto-prepare stops between files when this page goes away (sign-out, a page change):
+  // nobody asked for it, so it must not keep pulling in the background of another screen.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const computeReadiness = useCallback(async () => {
     if (!native) return; // desktop-only; web plays on demand, no pre-cache badges
@@ -574,56 +612,112 @@ export function EventsList({
     [targetsByEvent, readiness]
   );
 
-  const prepareAll = useCallback(async () => {
-    const todo = notReadyIds;
-    if (todo.length === 0) return;
-    const cache = eventCache();
-    // EVERY upcoming show's bundle is pulled down again, not only the ones missing
-    // from this device. "Cached" is a presence check: a bundle written when the show
-    // was opened last week still carries last week's setlist / schedule / mics, and
-    // it is the copy Live Mode opens at a no-wifi venue — while the files fetched
-    // below come from the server's CURRENT setlist, so the dashboard said พร้อม and
-    // the band ran the old set. A bundle is a few KB next to the audio; re-reading
-    // them all is the cheap way to be sure. Shows needing nothing else go after.
-    const todoSet = new Set(todo);
-    const all = cache
-      ? [...todo, ...Object.keys(targetsByEvent).filter((id) => !todoSet.has(id))]
-      : todo;
-    const grandTotal = all.reduce((n, id) => {
-      const r = readiness[id];
-      // + 1 step per bundle re-read (same condition the loop below uses, so the
-      // counter can't overshoot)
-      return n + (todoSet.has(id) && r ? r.total - r.ready : 0) + (cache ? 1 : 0);
-    }, 0);
-    setBulk({ done: 0, total: grandTotal });
-    let done = 0;
-    let failed = 0;
-    let noRoom = false;
-    for (const id of all) {
-      const r = readiness[id];
-      // Data first: it's tiny next to the audio, and an event whose run sheet is
-      // cached can at least be OPENED offline if the transfer is cut short later.
-      // Swallow per event — one unreachable show must not abort the whole run.
-      if (cache) {
-        await cache.warm(id).catch(() => {});
-        done += 1;
-        setBulk({ done, total: grandTotal });
+  // "manual" = the button, exactly as before 0.1.53. "auto" = the shows of the next
+  // AUTO_PREPARE_DAYS only (refreshHeldBundles already re-reads the bundles of the rest), and
+  // it stops between shows and between files once a show starts on this device or this page
+  // goes away (sign-out, another screen): nobody asked for it.
+  const runPrepare = useCallback(
+    async (todo: string[], mode: "manual" | "auto") => {
+      if (todo.length === 0) return;
+      const auto = mode === "auto";
+      const stop = auto ? () => isLiveShowActive() || !alive.current : undefined;
+      preparesRunning += 1;
+      try {
+        const cache = eventCache();
+        // EVERY upcoming show's bundle is pulled down again, not only the ones missing
+        // from this device. "Cached" is a presence check: a bundle written when the show
+        // was opened last week still carries last week's setlist / schedule / mics, and
+        // it is the copy Live Mode opens at a no-wifi venue — while the files fetched
+        // below come from the server's CURRENT setlist, so the dashboard said พร้อม and
+        // the band ran the old set. A bundle is a few KB next to the audio; re-reading
+        // them all is the cheap way to be sure. Shows needing nothing else go after.
+        const todoSet = new Set(todo);
+        const all =
+          cache && !auto
+            ? [...todo, ...Object.keys(targetsByEvent).filter((id) => !todoSet.has(id))]
+            : todo;
+        const grandTotal = all.reduce((n, id) => {
+          const r = readiness[id];
+          // + 1 step per bundle re-read (same condition the loop below uses, so the
+          // counter can't overshoot)
+          return n + (todoSet.has(id) && r ? r.total - r.ready : 0) + (cache ? 1 : 0);
+        }, 0);
+        setBulk(auto ? { done: 0, total: grandTotal, auto } : { done: 0, total: grandTotal });
+        const progress = (d: number) =>
+          setBulk(auto ? { done: d, total: grandTotal, auto } : { done: d, total: grandTotal });
+        let done = 0;
+        let failed = 0;
+        let noRoom = false;
+        let stopped = false;
+        for (const id of all) {
+          if (stop?.()) {
+            stopped = true;
+            break;
+          }
+          const r = readiness[id];
+          // Data first: it's tiny next to the audio, and an event whose run sheet is
+          // cached can at least be OPENED offline if the transfer is cut short later.
+          // Swallow per event — one unreachable show must not abort the whole run.
+          if (cache) {
+            await cache.warm(id).catch(() => {});
+            done += 1;
+            progress(done);
+          }
+          if (!todoSet.has(id)) continue;
+          const res = await prefetchEventAudio(id, targetsByEvent[id] ?? [], {
+            onProgress: (p) => progress(done + p.done),
+            ...(stop ? { isCancelled: stop } : {}),
+          });
+          failed += res.failed;
+          noRoom ||= res.noRoom;
+          done += r ? r.total - r.ready : 0;
+          if (stop?.()) {
+            // cut short: not an attempt, it may go again once the show is over
+            stopped = true;
+            break;
+          }
+          lastPrepareAttempt.set(id, Date.now());
+        }
+        if (failed > 0) {
+          const { title, description } = prefetchFailureText(failed, noRoom);
+          if (!auto) toast.error(title, { description });
+          else if (!autoFailToastShown) {
+            autoFailToastShown = true;
+            toast.error(title, { description, id: "auto-prepare-failed" });
+          }
+        }
+        setBulk(null);
+        if (!stopped) computeReadiness();
+      } finally {
+        preparesRunning -= 1;
       }
-      if (!todoSet.has(id)) continue;
-      const res = await prefetchEventAudio(id, targetsByEvent[id] ?? [], {
-        onProgress: (p) => setBulk({ done: done + p.done, total: grandTotal }),
-      });
-      failed += res.failed;
-      noRoom ||= res.noRoom;
-      done += r ? r.total - r.ready : 0;
-    }
-    if (failed > 0) {
-      const { title, description } = prefetchFailureText(failed, noRoom);
-      toast.error(title, { description });
-    }
-    setBulk(null);
-    computeReadiness();
-  }, [notReadyIds, readiness, targetsByEvent, computeReadiness]);
+    },
+    [readiness, targetsByEvent, computeReadiness]
+  );
+  const prepareAll = useCallback(() => runPrepare(notReadyIds, "manual"), [runPrepare, notReadyIds]);
+
+  // Auto-prepare: readiness + targetsByEvent are set only after computeReadiness got real
+  // answers (online, the session proven). Its closing computeReadiness cannot loop: a show
+  // that became ready leaves notReadyIds, one that failed is in lastPrepareAttempt.
+  useEffect(() => {
+    if (!native || !eventCache() || bulk || preparesRunning > 0) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (isLiveShowActive()) return;
+    const now = Date.now();
+    const soon = new Set(
+      items
+        .filter((e) => {
+          if (!e.event_date) return false;
+          const d = daysUntil(e.event_date);
+          return d >= 0 && d <= AUTO_PREPARE_DAYS;
+        })
+        .map((e) => e.id)
+    );
+    const todo = notReadyIds.filter(
+      (id) => soon.has(id) && now - (lastPrepareAttempt.get(id) ?? -Infinity) >= AUTO_PREPARE_RETRY_MS
+    );
+    if (todo.length > 0) void runPrepare(todo, "auto");
+  }, [native, bulk, items, notReadyIds, runPrepare]);
 
   useEffect(() => {
     if (!native) return; // desktop-only — skip the readiness polling on the web
@@ -676,13 +770,13 @@ export function EventsList({
         type="button"
         onClick={prepareAll}
         disabled={!!bulk}
-        title="โหลดข้อมูลงานและไฟล์เพลงของทุกงานที่กำลังจะถึงลงเครื่องนี้ไว้ก่อน"
+        title={`โหลดข้อมูลงานและไฟล์เพลงของทุกงานที่กำลังจะถึงลงเครื่องนี้ไว้ก่อน — งานใน ${AUTO_PREPARE_DAYS} วันข้างหน้าเครื่องเตรียมให้เองตอนออนไลน์ ปุ่มนี้ไว้ลองใหม่ และเตรียมงานที่ไกลกว่านั้น`}
         className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-[3px] bg-muted px-3 text-sm font-medium text-muted-foreground shadow-edge transition hover:text-foreground disabled:opacity-70"
       >
         {bulk ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            กำลังเตรียม {bulk.done}/{bulk.total}
+            {bulk.auto ? "กำลังเตรียมอัตโนมัติ" : "กำลังเตรียม"} {bulk.done}/{bulk.total}
           </>
         ) : (
           <>
