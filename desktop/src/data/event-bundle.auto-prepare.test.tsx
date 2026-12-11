@@ -59,6 +59,7 @@ vi.mock("sonner", () => ({ toast: h.toast, Toaster: () => null }));
 import { Dashboard } from "~/pages/dashboard";
 import { prefetchEventAudio } from "@/lib/audio-prefetch";
 import { resetAutoPrepareMemory } from "@/components/event/events-list";
+import { loadEventsList, readHeldEventsList } from "~/data/events-list";
 
 const TENANT = "tenant-a";
 const G1 = {
@@ -248,5 +249,44 @@ describe("auto-prepare: a show coming up soon reaches this laptop with no click"
     await settle();
     expect(prefetched()).toEqual([]);
     expect(onDisk("soon")).toBe(false);
+  });
+});
+
+// Review 12-11: the dashboard lands the list this device holds first and the server's a
+// moment later - two readiness passes. The one over the OLDER list must not answer last
+// and put its badges and prepare targets back over the newer list's.
+describe("readiness: the pass over the newer list wins", () => {
+  it("an older pass that answers last does not replace the newer one", async () => {
+    const FAR2 = show("far2", "2026-11-02");
+    const items2 = [...ITEMS, item("i-far2", "far2", "s1")];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    supa = makeSupabaseFake({
+      session: { access_token: "t", refresh_token: "r", user: { id: "u1" } } as never,
+      script: {
+        setlist_items: async (c) => {
+          const ids = c.filters.find((x) => x.column === "event_id")?.value as string[];
+          // the pass over the held list (far only) answers after the server list's
+          if (ids.length === 1 && ids[0] === "far") await gate;
+          return ok(filtered(items2, c));
+        },
+        songs: ok(SONGS),
+      },
+    });
+    h.supa = supa;
+    vi.mocked(readHeldEventsList).mockResolvedValueOnce([FAR] as never);
+    let serverList: (rows: unknown[]) => void = () => {};
+    vi.mocked(loadEventsList).mockImplementationOnce(
+      () => new Promise((r) => (serverList = r as (rows: unknown[]) => void)) as never
+    );
+    mount();
+    // the held list is on screen and its pass is out (it answers last)…
+    expect((await screen.findAllByText("Show far")).length).toBeGreaterThan(0);
+    // …then the server's list, with a show added from a phone
+    await act(async () => serverList([FAR, FAR2]));
+    expect(await screen.findByRole("button", { name: /เตรียมทุกงานที่จะถึง \(2\)/ })).toBeTruthy();
+    await act(async () => release());
+    await settle();
+    expect(screen.getByRole("button", { name: /เตรียมทุกงานที่จะถึง \(2\)/ })).toBeTruthy();
   });
 });

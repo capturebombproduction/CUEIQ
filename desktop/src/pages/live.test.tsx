@@ -406,8 +406,10 @@ describe("desktop Show Runner — while the show is still loading", () => {
 // The venue wifi is joined and silent: navigator.onLine is true, so the loader is
 // network-first and waits out 8 s + 20 s before it falls back to the bundle that was
 // on disk all along. The page now renders the held copy at once and lets the network
-// read catch up - without ever remounting Live Mode (it reads its seeds at mount and
-// heals its own setlist through its refetch) and without ever touching a running show.
+// read catch up - and never touches a running show. Live Mode reads its seeds once at
+// mount, so a server answer that DIFFERS from the held copy remounts it before any show
+// started (review 12-11: its own refetch needs the realtime channel, and an Admin's quick
+// reorder in the first second wrote the older sort_order values); an equal one does not.
 // ─────────────────────────────────────────────────────────────────────────────
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -432,7 +434,7 @@ describe("desktop Show Runner — opens from this device's copy first", () => {
     expect(screen.queryByText("กำลังโหลดโชว์…")).not.toBeInTheDocument();
   });
 
-  it("then a DIFFERENT server bundle → the readiness card follows the server, Live Mode is not remounted, the line goes", async () => {
+  it("then a DIFFERENT server bundle → the readiness card follows the server, Live Mode is remounted on it, the line goes", async () => {
     const net = deferred<unknown>();
     h.net = net.promise;
     h.held = HELD;
@@ -443,6 +445,18 @@ describe("desktop Show Runner — opens from this device's copy first", () => {
     await act(async () => net.resolve({ bundle: BUNDLE, unreachable: false }));
     expect(lastReadinessProps().targets.map((t) => t.itemId)).toEqual(["row-playable"]);
     expect(h.live[h.live.length - 1].eventName).toBe("Summer Live");
+    expect((h.live[h.live.length - 1].items as SetlistItem[]).map((r) => r.id)).toEqual((BUNDLE.setlist as SetlistItem[]).map((r) => r.id));
+    expect(h.mounts).toBe(2);
+    expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
+  });
+
+  it("an EQUAL server bundle → Live Mode keeps its mount, the line goes", async () => {
+    const net = deferred<unknown>();
+    h.net = net.promise;
+    h.held = { ...BUNDLE, fromCache: true };
+    renderLive();
+    await screen.findByTestId("live-mode");
+    await act(async () => net.resolve({ bundle: BUNDLE, unreachable: false }));
     expect(h.mounts).toBe(1);
     expect(screen.queryByTestId("live-held-note")).not.toBeInTheDocument();
   });

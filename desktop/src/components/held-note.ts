@@ -24,3 +24,10 @@ export function heldNoteText(held: HeldNote): string {
     ? `เปิดจากข้อมูลในเครื่อง${keptAt(held.at)} · กำลังเช็กข้อมูลล่าสุด…`
     : `ยังต่อเซิร์ฟเวอร์ไม่ได้ — ใช้ข้อมูลในเครื่อง${keptAt(held.at)}`;
 }
+
+/** Same data, ignoring the "this came from the cache" mark (both loaders overlay the
+ *  edits queued on this device, so a held copy and a server read compare fairly). */
+export function sameBundle<T extends object>(a: T | null, b: T | null): boolean {
+  if (!a || !b) return a === b;
+  return JSON.stringify({ ...a, fromCache: undefined }) === JSON.stringify({ ...b, fromCache: undefined });
+}

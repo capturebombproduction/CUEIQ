@@ -512,8 +512,13 @@ export function EventsList({
     };
   }, []);
 
+  // The pass started LAST wins: the dashboard lands the list this device holds first and the
+  // server's a moment later, and a pass over the older list that answers after the newer one
+  // must not put its badges and its targets (they steer prepare) back (review, 12-11).
+  const readinessRun = useRef(0);
   const computeReadiness = useCallback(async () => {
     if (!native) return; // desktop-only; web plays on demand, no pre-cache badges
+    const run = ++readinessRun.current;
     const today = todayKey();
     const wanted = items.filter(
       (e) => e.group_id && (!e.event_date || e.event_date >= today)
@@ -586,6 +591,7 @@ export function EventsList({
           };
         })
       );
+      if (run !== readinessRun.current) return;
       setReadiness(out);
       setTargetsByEvent(outTargets);
       if (cache) {

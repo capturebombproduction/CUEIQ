@@ -25,12 +25,15 @@ import { useWorkspace } from "~/data/workspace-context";
 import { ImmersiveLoading } from "~/components/immersive-loading";
 import { songSignalMap } from "@/lib/song-signal";
 import { isLiveShowActive } from "@/lib/live-guard";
-import { heldNoteText, type HeldNote } from "~/components/held-note";
+import { heldNoteText, sameBundle, type HeldNote } from "~/components/held-note";
 
 type PageState = {
   loading: boolean;
   bundle: EventBundle | null;
   held: HeldNote | null;
+  /** LiveMode's key: bumped only when a server answer DIFFERENT from the held copy
+   *  replaced it before any show started here (see settle). */
+  gen: number;
 };
 
 /**
@@ -40,19 +43,29 @@ type PageState = {
  * A held copy on screen →
  *   • a server bundle: take it (readiness card, name, song signal follow the server) -
  *     unless a show is running on this device, which keeps what it has: LiveMode heals
- *     its own setlist through its refetch, and a running show is never touched;
+ *     its own setlist through its refetch, and a running show is never touched.
+ *     When it DIFFERS from the held copy and no show runs, LiveMode is remounted on it
+ *     (key): it reads its seeds once at mount, and its own refetch needs the realtime
+ *     channel - on a hall network that blocks websockets it would keep the older order
+ *     and audio paths with nothing on screen saying so, and an Admin's quick reorder
+ *     in the first second would write the older sort_order values (review, 12-11);
  *   • the server PROVED the show gone / not ours (null, not unreachable): the dead end -
  *     again never while a show runs;
  *   • anything else (unreachable, the cache again): keep the held copy, say so.
- * LiveMode is never remounted by any of this (no key): it reads its seeds once at mount.
  */
 function settle(prev: PageState, res: EventBundleLoad): PageState {
-  if (!prev.held) return { loading: false, bundle: res.bundle, held: null };
+  if (!prev.held) return { loading: false, bundle: res.bundle, held: null, gen: prev.gen };
   if (res.bundle && !res.bundle.fromCache) {
-    return isLiveShowActive() ? { ...prev, held: null } : { loading: false, bundle: res.bundle, held: null };
+    if (isLiveShowActive()) return { ...prev, held: null };
+    return {
+      loading: false,
+      bundle: res.bundle,
+      held: null,
+      gen: sameBundle(prev.bundle, res.bundle) ? prev.gen : prev.gen + 1,
+    };
   }
   if (!res.bundle && !res.unreachable) {
-    return isLiveShowActive() ? { ...prev, held: null } : { loading: false, bundle: null, held: null };
+    return isLiveShowActive() ? { ...prev, held: null } : { loading: false, bundle: null, held: null, gen: prev.gen };
   }
   return { ...prev, held: { ...prev.held, status: "unreachable" } };
 }
@@ -60,20 +73,25 @@ function settle(prev: PageState, res: EventBundleLoad): PageState {
 export function LivePage() {
   const { id } = useParams<{ id: string }>();
   const { ws } = useWorkspace();
-  const [state, setState] = useState<PageState>({ loading: true, bundle: null, held: null });
+  const [state, setState] = useState<PageState>({ loading: true, bundle: null, held: null, gen: 0 });
 
   useEffect(() => {
     if (!id) return;
     let alive = true;
     /** The network read has answered: from then on the held read is old news. */
     let settled = false;
-    setState({ loading: true, bundle: null, held: null });
+    setState((prev) => ({ loading: true, bundle: null, held: null, gen: prev.gen }));
     // The copy on disk first (milliseconds, no network) - on a joined-but-silent venue
     // wifi the network read below waits out 8 s + 20 s before it gives up.
     readHeldBundle(id)
       .then((bundle) => {
         if (!alive || settled || !bundle) return;
-        setState({ loading: false, bundle, held: { at: heldBundleAt(id), status: "checking" } });
+        setState((prev) => ({
+          loading: false,
+          bundle,
+          held: { at: heldBundleAt(id), status: "checking" },
+          gen: prev.gen,
+        }));
       })
       .catch(() => {});
     loadEventBundleStatus(id)
@@ -163,6 +181,9 @@ export function LivePage() {
         />
       </div>
       <LiveMode
+        // a held copy replaced by a DIFFERENT server answer before any show started
+        // here (see settle) - never while a show runs
+        key={state.gen}
         eventId={event.id}
         groupId={event.group_id}
         eventName={event.name}

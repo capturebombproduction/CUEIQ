@@ -33,7 +33,7 @@ import {
   type EventBundle,
   type EventBundleLoad,
 } from "~/data/event-bundle";
-import { heldNoteText, type HeldNote } from "~/components/held-note";
+import { heldNoteText, sameBundle, type HeldNote } from "~/components/held-note";
 import { isOffline, readCache, writeCache } from "~/data/cache";
 import { hasLiveSession } from "@/lib/auth-session";
 import { QuickShowLink } from "~/components/quick-show-link";
@@ -103,13 +103,6 @@ type PageState = {
    *  that differed from it, so every editor seeds from the server's data. */
   gen: number;
 };
-
-/** Same data, ignoring the "this came from the cache" mark (both loaders overlay the
- *  edits queued on this device, so a held copy and a server read compare fairly). */
-function sameBundle(a: EventBundle | null, b: EventBundle | null): boolean {
-  if (!a || !b) return a === b;
-  return JSON.stringify({ ...a, fromCache: undefined }) === JSON.stringify({ ...b, fromCache: undefined });
-}
 
 /**
  * What the page shows once a network read settles.
