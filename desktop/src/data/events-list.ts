@@ -84,6 +84,26 @@ async function withPendingOverlay(rows: EventWithGroup[]): Promise<EventWithGrou
   return applyPending(rows, displayOps);
 }
 
+/** Read-cache key for one account scope's list: tenant + its viewable bands, so a
+ *  label-wide user and a band-scoped user on the same device don't clobber each other. */
+const eventsListKey = (tenantId: string, viewableGroupIds: string[]) =>
+  `events:${tenantId}:${[...viewableGroupIds].sort().join(",")}`;
+
+/**
+ * The list this device holds for that scope - the last good read plus the edits queued
+ * here - with NO network (desktop 0.1.53, offline package): the dashboard shows it at
+ * once and lets loadEventsList catch up, instead of a joined-but-silent venue wifi
+ * holding "กำลังโหลดงาน…" for the read's 8 s. null when nothing is held. The same
+ * answer loadEventsList's own cache fallback gives.
+ */
+export async function readHeldEventsList(
+  tenantId: string,
+  viewableGroupIds: string[]
+): Promise<EventWithGroup[] | null> {
+  const cached = readCache<EventWithGroup[]>(eventsListKey(tenantId, viewableGroupIds));
+  return cached ? withPendingOverlay(cached) : null;
+}
+
 /**
  * The events this account can see, or a throw.
  *
@@ -97,9 +117,7 @@ export async function loadEventsList(
   tenantId: string,
   viewableGroupIds: string[]
 ): Promise<EventWithGroup[]> {
-  // Key by tenant + scope so a label-wide user and a band-scoped user on the same
-  // device don't clobber each other's cached list.
-  const cacheKey = `events:${tenantId}:${[...viewableGroupIds].sort().join(",")}`;
+  const cacheKey = eventsListKey(tenantId, viewableGroupIds);
   const fromCache = () => {
     const cached = readCache<EventWithGroup[]>(cacheKey);
     if (!cached) throw new Error("โหลดรายการงานไม่สำเร็จ");

@@ -1,7 +1,7 @@
 // Desktop dashboard — the events list. Mirrors app/(app)/dashboard/page.tsx but
 // fetches client-side, then renders the SAME EventsList component the web uses
 // (search + next-show banner + offline-ready badges all reused verbatim).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Music2, Plus, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,15 +21,43 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { isOffline } from "~/data/cache";
 import { useWorkspace } from "~/data/workspace-context";
-import { loadEventsList, type EventWithGroup } from "~/data/events-list";
+import { loadEventsList, readHeldEventsList, type EventWithGroup } from "~/data/events-list";
 import { EVENT_BUNDLE_CACHED_EVENT, cachedCallTimes } from "~/data/event-bundle";
 import { warmSongLibrary } from "~/data/song-library";
 import { WhatsNew, readerFor } from "@/components/whats-new";
 import { PageTitle } from "@/components/page-title";
 
+/** A page left open re-reads its list in the background when the window comes back or
+ *  the network returns - at most this often - so a show added on a phone reaches a
+ *  laptop that stayed open (and its auto-prepare). */
+export const EVENTS_LIST_REFRESH_MS = 60_000;
+
+function sameList(a: EventWithGroup[], b: EventWithGroup[]): boolean {
+  if (a.length !== b.length) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
 export function Dashboard() {
   const { ws } = useWorkspace();
   const [events, setEvents] = useState<EventWithGroup[] | null>(null);
+  // Shows deleted from this page: a list read that went out before the delete must not
+  // bring the card back when it lands (the held list, a background re-read).
+  const deletedIds = useRef<Set<string>>(new Set());
+  /** When the list was last asked of the server (the background re-read's throttle). */
+  const lastListRead = useRef(0);
+  // Every list that lands goes through here: deleted cards filtered out, and an answer
+  // equal to what is on screen keeps the SAME array - EventsList re-syncs its rows on
+  // identity, so a re-read that changed nothing must not reset it.
+  const land = useCallback((list: EventWithGroup[]) => {
+    const kept = deletedIds.current.size
+      ? list.filter((e) => !deletedIds.current.has(e.id))
+      : list;
+    setEvents((prev) => (prev && sameList(prev, kept) ? prev : kept));
+  }, []);
   // The list could not be read and nothing is cached (loadEventsList throws): a
   // retry card, never "No events yet" (2026-10-25). `attempt` re-runs the read.
   const [loadFailed, setLoadFailed] = useState(false);
@@ -47,13 +75,30 @@ export function Dashboard() {
   useEffect(() => {
     if (!ws?.membership) return;
     let alive = true;
+    /** The network read has answered: from then on the held list is old news. */
+    let settled = false;
     setLoadFailed(false);
+    // The list this device holds first (no network, milliseconds) - the read below waits
+    // up to 8 s on a joined-but-silent venue wifi before it falls back to this very list.
+    readHeldEventsList(ws.membership.tenant_id, viewableGroupIds).then(
+      (held) => {
+        if (alive && !settled && held) land(held);
+      },
+      () => {}
+    );
+    lastListRead.current = Date.now();
     loadEventsList(ws.membership.tenant_id, viewableGroupIds).then(
       (data) => {
-        if (alive) setEvents(data);
+        if (!alive) return;
+        settled = true;
+        land(data);
       },
       () => {
-        if (alive) setLoadFailed(true);
+        if (!alive) return;
+        settled = true;
+        // With the held list on screen this changes nothing (the card is only drawn
+        // while there is no list at all) - the list stays, as the cache fallback would.
+        setLoadFailed(true);
       }
     );
     // Warm คลังเพลง's read-cache while there is still a network. That page is the
@@ -70,6 +115,37 @@ export function Dashboard() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws?.membership?.tenant_id, scopeKey, attempt]);
+
+  // The background re-read (EVENTS_LIST_REFRESH_MS). Online only, list only - the song
+  // library warm-up and the templates stay with the page's first read.
+  const refreshTenant = ws?.membership?.tenant_id;
+  useEffect(() => {
+    if (!refreshTenant) return;
+    const ids = scopeKey ? scopeKey.split(",") : [];
+    let alive = true;
+    const refresh = () => {
+      if (isOffline()) return;
+      const now = Date.now();
+      if (now - lastListRead.current < EVENTS_LIST_REFRESH_MS) return;
+      lastListRead.current = now;
+      loadEventsList(refreshTenant, ids).then(
+        (data) => {
+          if (alive) land(data);
+        },
+        () => {}
+      );
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", refresh);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", refresh);
+    };
+  }, [refreshTenant, scopeKey, land]);
 
   // Each band's OWN demo-draft template, for "สร้างจากแม่แบบ" — the web dashboard
   // reads them in its server query (app/(app)/dashboard/page.tsx); a dashboard with
@@ -131,10 +207,10 @@ export function Dashboard() {
   );
   // A show deleted from the list leaves the list the call times are worked out from, so
   // the ticket's next show is judged on its own cache, never the deleted one's.
-  const dropDeleted = useCallback(
-    (id: string) => setEvents((cur) => (cur ? cur.filter((e) => e.id !== id) : cur)),
-    []
-  );
+  const dropDeleted = useCallback((id: string) => {
+    deletedIds.current.add(id);
+    setEvents((cur) => (cur ? cur.filter((e) => e.id !== id) : cur));
+  }, []);
 
   if (!ws?.membership || !ws.tenant) {
     return (

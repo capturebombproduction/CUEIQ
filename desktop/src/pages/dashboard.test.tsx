@@ -27,6 +27,10 @@ const h = vi.hoisted(() => ({
   ws: null as unknown,
   events: [] as unknown[],
   news: [] as unknown[],
+  /** The list this device holds (readHeldEventsList), null = nothing. */
+  held: null as unknown[] | null,
+  /** Every `events` array the REAL EventsList was rendered with, and its onDeleted. */
+  listProps: [] as { events: unknown[]; onDeleted?: (id: string) => void }[],
 }));
 
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => h.supa }));
@@ -35,7 +39,19 @@ vi.mock("~/data/workspace-context", () => ({
 }));
 vi.mock("~/data/events-list", () => ({
   loadEventsList: vi.fn(() => Promise.resolve(h.events)),
+  readHeldEventsList: vi.fn(() => Promise.resolve(h.held)),
 }));
+// A pass-through: the REAL list renders, and the props it was handed are recorded.
+vi.mock("@/components/event/events-list", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/components/event/events-list")>();
+  return {
+    ...real,
+    EventsList: (props: Parameters<typeof real.EventsList>[0]) => {
+      h.listProps.push(props as unknown as (typeof h.listProps)[number]);
+      return real.EventsList(props);
+    },
+  };
+});
 vi.mock("~/data/song-library", () => ({ warmSongLibrary: vi.fn() }));
 // The card is a prop recorder (what the dashboard TELLS it is the subject, not how it
 // renders); the rest of the module — readerFor, whatsNewItems — is the real one.
@@ -47,7 +63,7 @@ vi.mock("@/components/whats-new", async (importOriginal) => ({
   },
 }));
 
-import { Dashboard } from "./dashboard";
+import { Dashboard, EVENTS_LIST_REFRESH_MS } from "./dashboard";
 import { loadEventsList } from "~/data/events-list";
 import { EVENT_BUNDLE_CACHED_EVENT, warmEventBundle } from "~/data/event-bundle";
 import { whatsNewItems, type Reader } from "@/components/whats-new";
@@ -119,6 +135,8 @@ beforeEach(() => {
   h.ws = workspace("admin");
   h.events = [];
   h.news = [];
+  h.held = null;
+  h.listProps = [];
 });
 
 describe("desktop Dashboard — สร้างจากแม่แบบ (CQ-68, dashboard half)", () => {
@@ -506,5 +524,168 @@ describe("desktop Dashboard — a list it could not read is not an empty list", 
     mount();
     expect(await screen.findByText("No events yet")).toBeTruthy();
     expect(screen.queryByText(/โหลดรายการงานไม่สำเร็จ/)).toBeNull();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// THE LIST FROM DISK FIRST (desktop 0.1.53, the offline package, step 4)
+//
+// On a joined-but-silent venue wifi the list read waits its 8 s before it falls back
+// to the list this device holds. The page now shows the held list at once and lets the
+// read catch up: a fresh answer replaces it, an equal one keeps the same array (EventsList
+// re-syncs on identity), a failed one leaves it standing, and a card deleted meanwhile
+// never comes back. A page left open re-reads in the background (window back / network
+// back, at most once per EVENTS_LIST_REFRESH_MS) so a show added on a phone arrives.
+// ─────────────────────────────────────────────────────────────────────────────
+describe("desktop Dashboard — the list this device holds comes first", () => {
+  const show = (id: string, name: string, date = "2026-12-20") => ({
+    id,
+    tenant_id: TENANT,
+    group_id: "g1",
+    name,
+    event_date: date,
+    venue: null,
+    event_type: "idol",
+    show_start_time: "19:00:00",
+    hard_out_time: null,
+    status: "approved",
+    deadline: null,
+    last_run_seconds: null,
+    is_template: false,
+    is_practice: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+    groups: { name: "Seishin Kakumei", color: null, exempt_from_deadline: false },
+  });
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+  const rowsShown = () =>
+    Number(document.querySelector("[data-cueiq-events]")?.getAttribute("data-cueiq-events"));
+  const lastList = () => h.listProps[h.listProps.length - 1];
+
+  beforeEach(() => {
+    vi.mocked(loadEventsList).mockClear();
+    h.ws = workspace("member", [{ group_id: "g1", role: "member" }], [G1]);
+  });
+
+  it("the read hangs for ever + a held list → the cards are on screen with no timer run", async () => {
+    vi.mocked(loadEventsList).mockImplementationOnce(() => new Promise(() => {}));
+    h.held = [show("a", "Held Show A"), show("b", "Held Show B")];
+    mount();
+    expect((await screen.findAllByText("Held Show A")).length).toBeGreaterThan(0);
+    expect(rowsShown()).toBe(2);
+    expect(screen.queryByText("กำลังโหลดงาน…")).toBeNull();
+  });
+
+  it("a fresh answer replaces the held list", async () => {
+    const net = deferred<unknown[]>();
+    vi.mocked(loadEventsList).mockImplementationOnce(() => net.promise as never);
+    h.held = [show("a", "Held Show A")];
+    mount();
+    await screen.findAllByText("Held Show A");
+    await act(async () => net.resolve([show("a", "Held Show A"), show("c", "Added On A Phone")]));
+    expect((await screen.findAllByText("Added On A Phone")).length).toBeGreaterThan(0);
+    expect(rowsShown()).toBe(2);
+  });
+
+  it("an answer EQUAL to the held list keeps the same array (EventsList does not re-sync)", async () => {
+    const net = deferred<unknown[]>();
+    vi.mocked(loadEventsList).mockImplementationOnce(() => net.promise as never);
+    h.held = [show("a", "Held Show A")];
+    mount();
+    await screen.findAllByText("Held Show A");
+    const first = lastList().events;
+    await act(async () => net.resolve([show("a", "Held Show A")]));
+    await flush();
+    expect(lastList().events).toBe(first);
+  });
+
+  it("a read that fails leaves the held list standing - no retry card", async () => {
+    const net = deferred<unknown[]>();
+    vi.mocked(loadEventsList).mockImplementationOnce(() => net.promise as never);
+    h.held = [show("a", "Held Show A")];
+    mount();
+    await screen.findAllByText("Held Show A");
+    await act(async () => net.reject(new Error("โหลดรายการงานไม่สำเร็จ")));
+    await flush();
+    expect(screen.getAllByText("Held Show A").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/โหลดรายการงานไม่สำเร็จ/)).toBeNull();
+  });
+
+  it("a card deleted while the read is out does not come back when the read lands", async () => {
+    const net = deferred<unknown[]>();
+    vi.mocked(loadEventsList).mockImplementationOnce(() => net.promise as never);
+    h.held = [show("a", "Held Show A"), show("b", "Deleted Show B")];
+    mount();
+    await screen.findAllByText("Deleted Show B");
+    act(() => lastList().onDeleted?.("b"));
+    expect(screen.queryByText("Deleted Show B")).toBeNull();
+    await act(async () => net.resolve([show("a", "Held Show A"), show("b", "Deleted Show B")]));
+    await flush();
+    expect(screen.queryByText("Deleted Show B")).toBeNull();
+    expect(rowsShown()).toBe(1);
+  });
+
+  it("nothing held → today's loading line until the read answers", async () => {
+    const net = deferred<unknown[]>();
+    vi.mocked(loadEventsList).mockImplementationOnce(() => net.promise as never);
+    mount();
+    await flush();
+    expect(screen.getByText("กำลังโหลดงาน…")).toBeTruthy();
+    expect(rowsShown()).toBe(-1);
+    await act(async () => net.resolve([show("a", "Fresh Show A")]));
+    expect((await screen.findAllByText("Fresh Show A")).length).toBeGreaterThan(0);
+  });
+
+  describe("the background re-read", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-11T05:00:00Z"));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      Object.defineProperty(window.navigator, "onLine", { value: true, configurable: true });
+    });
+    const visible = () =>
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+    it("window back after the interval → reads again, and a show added meanwhile appears", async () => {
+      h.events = [show("a", "Show A")];
+      mount();
+      await screen.findAllByText("Show A");
+      expect(vi.mocked(loadEventsList)).toHaveBeenCalledTimes(1);
+
+      visible(); // too soon
+      expect(vi.mocked(loadEventsList)).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(new Date(Date.now() + EVENTS_LIST_REFRESH_MS));
+      h.events = [show("a", "Show A"), show("n", "New From Phone")];
+      visible();
+      expect(vi.mocked(loadEventsList)).toHaveBeenCalledTimes(2);
+      expect((await screen.findAllByText("New From Phone")).length).toBeGreaterThan(0);
+    });
+
+    it("the network coming back triggers it too; an offline machine never asks", async () => {
+      h.events = [show("a", "Show A")];
+      mount();
+      await screen.findAllByText("Show A");
+      vi.setSystemTime(new Date(Date.now() + EVENTS_LIST_REFRESH_MS));
+      Object.defineProperty(window.navigator, "onLine", { value: false, configurable: true });
+      visible();
+      expect(vi.mocked(loadEventsList)).toHaveBeenCalledTimes(1);
+      Object.defineProperty(window.navigator, "onLine", { value: true, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(vi.mocked(loadEventsList)).toHaveBeenCalledTimes(2);
+    });
   });
 });

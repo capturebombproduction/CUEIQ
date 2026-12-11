@@ -23,6 +23,8 @@ vi.mock("~/data/workspace-context", () => ({
 }));
 vi.mock("~/data/events-list", () => ({
   loadEventsList: vi.fn(() => Promise.resolve(h.events)),
+  // nothing held on disk: the page takes the network read, as before 0.1.53
+  readHeldEventsList: vi.fn(() => Promise.resolve(null)),
 }));
 vi.mock("~/data/song-library", () => ({ warmSongLibrary: vi.fn() }));
 // The byte half is not the subject. "up"'s new master is not on this device yet;
