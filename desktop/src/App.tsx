@@ -28,6 +28,7 @@ import { Shell } from "~/components/shell";
 import { QuickShowLink } from "~/components/quick-show-link";
 import { WorkspaceProvider } from "~/data/workspace-context";
 import { clearCache } from "~/data/cache";
+import { adoptCacheOwner, forgetCacheOwner } from "~/data/cache-owner";
 import { clearMgmtOutbox } from "~/data/mgmt-outbox";
 import { getStoredSessionUser } from "~/data/stored-session";
 
@@ -61,11 +62,14 @@ function useAuth(): AuthState {
   // and the stored session stay the only keys, and every answer after this (getSession,
   // SIGNED_OUT and its cache wipe, the show hold) runs exactly as before. No stored
   // session → the boot screen while getSession resolves, as before.
-  const [state, setState] = useState<AuthState>(() =>
-    getStoredSessionUser() != null
-      ? { loading: false, session: null, offlineAuthed: true }
-      : { loading: true, session: null, offlineAuthed: false }
-  );
+  // The cached show data must be this account's before anything renders over it
+  // (~/data/cache-owner: a different account's copy is wiped here first).
+  const [state, setState] = useState<AuthState>(() => {
+    const stored = getStoredSessionUser();
+    if (stored == null) return { loading: true, session: null, offlineAuthed: false };
+    adoptCacheOwner(stored.id);
+    return { loading: false, session: null, offlineAuthed: true };
+  });
   useEffect(() => {
     const supabase = createClient();
     let resolved = false;
@@ -77,6 +81,8 @@ function useAuth(): AuthState {
     };
     const next = (session: Session | null) => {
       resolved = true;
+      // Before setState: an account the cache does not belong to never renders over it.
+      if (session?.user?.id) adoptCacheOwner(session.user.id);
       if (session) stopHold();
       // While held, nothing that answers "no session" (a late getSession, another
       // event) may shut the gate - only the hold itself does, once the show ends.
@@ -102,8 +108,9 @@ function useAuth(): AuthState {
     // (2026-10-25) A session that dies on its own mid-set (refresh token revoked
     // elsewhere, a captive portal's 4xx) used to shut the gate at once: Protected
     // redirected to /login, LivePage unmounted and the backing track stopped on
-    // stage. While a show runs here the gate stays open as an offline pass and the
-    // cache wipe waits; when the show ends it is today's path (cache goes, /login).
+    // stage. While a show runs here the gate stays open as an offline pass; when the
+    // show ends it is the ordinary path for a session that died on its own (/login,
+    // the cache kept for its owner - see the listener below).
     // Quick Show needs none of this - its route sits outside the gate.
     const holdThroughShow = () => {
       if (showHold != null) return;
@@ -111,24 +118,25 @@ function useAuth(): AuthState {
       showHold = window.setInterval(() => {
         if (isLiveShowActive()) return;
         stopHold();
-        clearCache();
         next(null);
       }, SHOW_HOLD_POLL_MS);
     };
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      // Shared band device: wipe the offline management cache the moment a user
-      // signs out, so the NEXT account on this machine can never boot offline
-      // into the previous user's cached workspace/events (different per-band perms).
-      // (A real sign-out also removes the persisted session, so the offline pass
-      // closes with it. A dead network never emits SIGNED_OUT; a refresh that gets
-      // a definite rejection does — from the server or from a portal posing as it.)
-      // The cache is only ever a copy of server data, so it goes on EVERY sign-out.
-      // The mgmt outbox is not a copy — it is venue work that never reached the
-      // server — so it goes only when the person pressed Sign out (and was asked
-      // about it there, see useSignOut). When the session died on its own (refresh
-      // token revoked elsewhere, a captive portal's 4xx), the queue stays: each op
-      // carries its owner's id, so it can never flush as the next account, and it
-      // goes out when the same account signs back in (the login screen says so).
+      // Shared band device. A sign-out also removes the persisted session, so the
+      // offline pass closes with it and nothing reads the cache until someone signs
+      // in. A dead network never emits SIGNED_OUT; a refresh that gets a definite
+      // rejection does (refresh token revoked elsewhere, a password change).
+      //  - Pressed Sign out: the cache (a copy of server data) goes at once, the
+      //    mgmt outbox too (the person was asked about it in useSignOut), and the
+      //    cache belongs to nobody (forgetCacheOwner).
+      //  - Died on its own (0.1.53, G1): NOTHING is wiped. Until 0.1.52 the cache
+      //    went on every sign-out, so a laptop opened at the venue the next day lost
+      //    every prepared show at the moment there was no internet to get it back.
+      //    The privacy rule now lives in adoptCacheOwner: the next DIFFERENT account
+      //    wipes this one's copy before the app renders for it; the same account
+      //    finds its shows. The queue stays as before: each op carries its owner's
+      //    id, so it can never flush as the next account, and it goes out when the
+      //    same account signs back in (the login screen says so).
       if (event === "SIGNED_OUT") {
         const deliberate = isDeliberateSignOut();
         // A deliberate sign-out mid-show was already confirmed in useSignOut.
@@ -137,8 +145,11 @@ function useAuth(): AuthState {
           return;
         }
         stopHold();
-        clearCache();
-        if (deliberate) clearMgmtOutbox().catch(() => {});
+        if (deliberate) {
+          clearCache();
+          forgetCacheOwner();
+          clearMgmtOutbox().catch(() => {});
+        }
       }
       next(session);
     });

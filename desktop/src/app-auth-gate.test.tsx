@@ -72,6 +72,8 @@ import { duringDeliberateSignOut } from "@/lib/sign-out-intent";
 import { setLiveShowActive } from "@/lib/live-guard";
 
 const STORAGE_KEY = "sb-kewyqqxohckurwuepucv-auth-token";
+const SEEDED_ID = "11111111-1111-4111-8111-111111111111";
+const OTHER_ID = "22222222-2222-4222-8222-222222222222";
 
 /** A persisted session with an access token that expired hours ago — exactly what
  *  localStorage holds when the laptop was last online before the drive to the venue. */
@@ -82,7 +84,7 @@ function seedStoredSession() {
       access_token: "expired.jwt.value",
       refresh_token: "r3fr3sh",
       expires_at: 1,
-      user: { id: "11111111-1111-4111-8111-111111111111", email: "seishin-mem@cueiq.local" },
+      user: { id: SEEDED_ID, email: "seishin-mem@cueiq.local" },
     })
   );
 }
@@ -242,7 +244,7 @@ describe("desktop auth gate — a network that never answers", () => {
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
 
-  it("a session that was opened early and then dies (SIGNED_OUT) still wipes the cache and goes to /login", async () => {
+  it("a session that was opened early and then dies (SIGNED_OUT) keeps the cache and goes to /login", async () => {
     seedStoredSession();
     auth.getSession.mockReturnValue(new Promise(() => {}));
     render(
@@ -253,7 +255,9 @@ describe("desktop auth gate — a network that never answers", () => {
     expect(screen.getByTestId("page-dashboard")).toBeInTheDocument();
     window.localStorage.removeItem(STORAGE_KEY); // auth-js removes it on a definite rejection
     await act(async () => emitAuthEvent("SIGNED_OUT", null));
-    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    // 0.1.53 (G1): nobody pressed Sign out - the prepared shows stay on this machine,
+    // owned by the account that held them (see ~/data/cache-owner).
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
     expect(cacheSpies.clearMgmtOutbox).not.toHaveBeenCalled();
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
@@ -321,7 +325,7 @@ describe("desktop auth gate — signing out on a shared band device", () => {
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
 
-  it("a session that dies on its own keeps the queued writes — only the cache goes", async () => {
+  it("a session that dies on its own keeps the queued writes AND the cache", async () => {
     // 2026-10-24: auth-js emits the same SIGNED_OUT when a refresh is rejected for
     // good — the refresh token revoked from another device (a 0.1.43 desktop's
     // all-device sign-out, a password change), or a venue's captive portal answering
@@ -338,8 +342,9 @@ describe("desktop auth gate — signing out on a shared band device", () => {
     });
 
     expect(cacheSpies.clearMgmtOutbox).not.toHaveBeenCalled();
-    // the cache is only a copy of server data — the next account must not see it
-    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    // 0.1.53 (G1): the cache stays too - the next DIFFERENT account wipes it before the
+    // app renders for it (the cases below); until then nothing shows it without a login.
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
 
@@ -361,7 +366,7 @@ describe("desktop auth gate — signing out on a shared band device", () => {
     seedStoredSession();
     await boot("/");
     await act(async () => {
-      emitAuthEvent("TOKEN_REFRESHED", { access_token: "fresh", user: { id: "u1" } });
+      emitAuthEvent("TOKEN_REFRESHED", { access_token: "fresh", user: { id: SEEDED_ID } });
     });
     expect(cacheSpies.clearCache).not.toHaveBeenCalled();
     expect(cacheSpies.clearMgmtOutbox).not.toHaveBeenCalled();
@@ -392,7 +397,7 @@ describe("desktop auth gate — a session that dies mid-show", () => {
     window.localStorage.clear();
   }
 
-  it("keeps Live Mode mounted and the cache in place until the show ends", async () => {
+  it("keeps Live Mode mounted until the show ends, and the cache after it", async () => {
     await bootIntoRunningShow();
     await act(async () => {
       emitAuthEvent("SIGNED_OUT", null);
@@ -406,13 +411,13 @@ describe("desktop auth gate — a session that dies mid-show", () => {
     expect(cacheSpies.clearCache).not.toHaveBeenCalled();
     expect(cacheSpies.clearMgmtOutbox).not.toHaveBeenCalled();
 
-    // The show ends (Live Mode drops the flag on teardown/stop): NOW it is today's
-    // path - the cache goes, the queue stays, the login screen comes up.
+    // The show ends (Live Mode drops the flag on teardown/stop): NOW the login screen
+    // comes up. The queue stays and, since 0.1.53 (G1), so does the cache.
     setLiveShowActive(false);
     await act(async () => {
       vi.advanceTimersByTime(2_000);
     });
-    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
     expect(cacheSpies.clearMgmtOutbox).not.toHaveBeenCalled();
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
   });
@@ -454,7 +459,7 @@ describe("desktop auth gate — a session that dies mid-show", () => {
       emitAuthEvent("SIGNED_OUT", null);
     });
     await act(async () => {
-      emitAuthEvent("SIGNED_IN", { access_token: "again", user: { id: "u1" } });
+      emitAuthEvent("SIGNED_IN", { access_token: "again", user: { id: SEEDED_ID } });
     });
     setLiveShowActive(false);
     await act(async () => {
@@ -464,15 +469,132 @@ describe("desktop auth gate — a session that dies mid-show", () => {
     expect(screen.getByTestId("page-live")).toBeInTheDocument();
   });
 
-  it("with no show running, a dying session still goes straight to /login", async () => {
+  it("with no show running, a dying session still goes straight to /login (cache kept)", async () => {
     vi.useFakeTimers();
     seedStoredSession();
     await boot("/events/abc/live");
-    window.localStorage.clear();
+    window.localStorage.removeItem(STORAGE_KEY);
     await act(async () => {
       emitAuthEvent("SIGNED_OUT", null);
     });
-    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
     expect(screen.getByTestId("page-login")).toBeInTheDocument();
+  });
+});
+
+// 0.1.53 (offline package, G1): a session that dies ON ITS OWN keeps this machine's show
+// data, so a shared laptop's privacy rule moves to ~/data/cache-owner - the cache belongs
+// to one account and is wiped the moment a DIFFERENT one is let in, before the app
+// renders anything for it.
+describe("desktop auth gate — whose show data this machine holds", () => {
+  const OWNER_KEY = "cueiq:cache-owner";
+
+  /** Boot signed in as the seeded account, then let its session die by itself. */
+  async function bootThenDieOnItsOwn() {
+    seedStoredSession();
+    await boot("/");
+    expect(screen.getByTestId("shell")).toBeInTheDocument();
+    window.localStorage.removeItem(STORAGE_KEY); // auth-js removes it on a rejection
+    await act(async () => emitAuthEvent("SIGNED_OUT", null));
+    expect(screen.getByTestId("page-login")).toBeInTheDocument();
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
+  }
+
+  it("a DIFFERENT account signing in afterwards wipes the old copy BEFORE the app renders", async () => {
+    await bootThenDieOnItsOwn();
+    let shellWhenWiped: boolean | null = null;
+    cacheSpies.clearCache.mockImplementation(() => {
+      shellWhenWiped = screen.queryByTestId("shell") != null;
+    });
+    await act(async () => emitAuthEvent("SIGNED_IN", { access_token: "b", user: { id: OTHER_ID } }));
+    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    expect(shellWhenWiped).toBe(false);
+    expect(screen.getByTestId("shell")).toBeInTheDocument();
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe(OTHER_ID);
+  });
+
+  it("the SAME account signing back in finds its shows where it left them", async () => {
+    await bootThenDieOnItsOwn();
+    await act(async () => emitAuthEvent("SIGNED_IN", { access_token: "a", user: { id: SEEDED_ID } }));
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
+    expect(screen.getByTestId("shell")).toBeInTheDocument();
+  });
+
+  it("a different account's stored session at boot wipes the old copy before the first render", () => {
+    window.localStorage.setItem(OWNER_KEY, OTHER_ID);
+    seedStoredSession();
+    auth.getSession.mockReturnValue(new Promise(() => {}));
+    let shellWhenWiped: boolean | null = null;
+    cacheSpies.clearCache.mockImplementation(() => {
+      shellWhenWiped = screen.queryByTestId("shell") != null;
+    });
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    expect(shellWhenWiped).toBe(false);
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe(SEEDED_ID);
+  });
+
+  it("an install from before 0.1.53 (no marker) keeps its cache and adopts the signed-in account", async () => {
+    seedStoredSession();
+    await boot("/");
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe(SEEDED_ID);
+  });
+
+  it("a deliberate sign-out wipes at once and leaves the cache to nobody", async () => {
+    seedStoredSession();
+    await boot("/");
+    window.localStorage.removeItem(STORAGE_KEY);
+    await act(async () => {
+      await duringDeliberateSignOut(async () => emitAuthEvent("SIGNED_OUT", null));
+    });
+    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe("");
+    // …so even the SAME account starts clean next time (a read still in flight at the
+    // sign-out may have written after the wipe)
+    await act(async () => emitAuthEvent("SIGNED_IN", { access_token: "a", user: { id: SEEDED_ID } }));
+    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(2);
+  });
+
+  it("storage that throws wipes the cache - privacy first", async () => {
+    seedStoredSession();
+    const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation((k: string) => {
+      if (k === OWNER_KEY) throw new Error("storage broken");
+      return null;
+    });
+    try {
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <App />
+        </MemoryRouter>
+      );
+      await act(async () =>
+        emitAuthEvent("SIGNED_IN", { access_token: "a", user: { id: SEEDED_ID } })
+      );
+      expect(cacheSpies.clearCache).toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it("a session that dies mid-show and then another account: wiped when it signs in, not before", async () => {
+    vi.useFakeTimers();
+    seedStoredSession();
+    await boot("/events/abc/live");
+    setLiveShowActive(true);
+    window.localStorage.removeItem(STORAGE_KEY);
+    await act(async () => emitAuthEvent("SIGNED_OUT", null));
+    setLiveShowActive(false);
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(screen.getByTestId("page-login")).toBeInTheDocument();
+    expect(cacheSpies.clearCache).not.toHaveBeenCalled();
+    await act(async () => emitAuthEvent("SIGNED_IN", { access_token: "b", user: { id: OTHER_ID } }));
+    expect(cacheSpies.clearCache).toHaveBeenCalledTimes(1);
   });
 });

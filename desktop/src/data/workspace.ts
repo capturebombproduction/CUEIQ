@@ -78,8 +78,10 @@ export async function loadWorkspace(): Promise<WorkspaceData> {
 
   // Offline: the table reads below all need the network, so serve the last good
   // workspace from cache instead — but only if a persisted session still exists
-  // AND the cache belongs to that same user (sign-out wipes both — see App.tsx —
-  // but a shared band device must never resurface another account's workspace).
+  // AND the cache belongs to that same user (a deliberate sign-out wipes both; a
+  // session that dies on its own keeps the cache for its owner - see App.tsx and
+  // ~/data/cache-owner - and a shared band device must never resurface another
+  // account's workspace).
   // Identity comes from the RAW stored session, NOT getSession(): with an expired
   // access token getSession() tries a network refresh and returns null offline
   // (the /login bounce this offline pass exists to prevent) — the stored session
