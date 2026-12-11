@@ -60,8 +60,19 @@ import { canEditAnyGroup, canLiveEdit, canViewLibrary, type Perms } from "@/lib/
 // 2026-10-19d (พี่: "ในเทรนนิ่งยังกดเป็นค่าบวกไม่ได้"): the practice room takes a positive one
 // too, and its set run really waits.
 const ROUND = "2026-10-19d";
-/** For tests that need "this device already read the current round". */
+// 2026-12 (desktop 0.1.53, the offline package): the DESKTOP APP gets a round of its own.
+// Its lines are about the app only, and the web must not change for them - so a device
+// reads one round or the other: the app reads DESKTOP_ROUND and is told only the items
+// tagged with it; a browser reads ROUND and is told only the untagged items. A browser
+// that has read 2026-10-19d sees no card and no dot; the app (its own storage, under
+// file://) sees one card with only its new lines. The app's older desktop-only lines
+// (the one-press update, No signal, a minimized window) went with 0.1.52's card.
+// A later round for everyone: bump both.
+const DESKTOP_ROUND = "2026-12-desktop-0.1.53";
+/** For tests that need "this device already read the current round" - the web's. */
 export const WHATS_NEW_ROUND = ROUND;
+/** The same, for the desktop app. */
+export const WHATS_NEW_DESKTOP_ROUND = DESKTOP_ROUND;
 const KEY = "cueiq:whats-new-seen";
 /** Fired when this round is marked read, so every surface that shows it (the card
  *  here, the More sheet's tile, the tab bar's dot) agrees without a reload. */
@@ -110,7 +121,8 @@ export function readerFor(perms: Perms, canEdit = canEditAnyGroup(perms)): Reade
   };
 }
 
-type Item = { text: string; who?: (r: Reader) => boolean; only?: () => boolean };
+/** `round`: set only on the desktop app's own lines (DESKTOP_ROUND) - see above. */
+type Item = { text: string; who?: (r: Reader) => boolean; only?: () => boolean; round?: string };
 
 const editors = (r: Reader) => r.canEdit;
 /** People in a band - who open a show's Live screen (label staff work from Overview;
@@ -127,7 +139,37 @@ const phoneWeb = () =>
   !(window as unknown as { cueiqNative?: unknown }).cueiqNative &&
   window.matchMedia?.("(max-width: 1023px)").matches === true;
 
+/** The round THIS device reads (browser only - it looks for the app's bridge). */
+const roundNow = () => (desktopApp() ? DESKTOP_ROUND : ROUND);
+
 const ITEMS: Item[] = [
+  // --- the desktop app's own round (DESKTOP_ROUND) ---
+  {
+    // R10: the auto-prepare runs only while the app is OPEN on the first page, online -
+    // a laptop shut all week holds nothing, so never "ไม่ต้องทำอะไร".
+    text: "แอป CueIQ: งานใน 7 วันข้างหน้าเตรียมลงเครื่องให้เอง — เปิดแอปตอนมีเน็ตก่อนออกจากบ้าน แล้วรอที่หน้าแรกจนกล่อง “On This Device” ขึ้น ‘พร้อม’ · ปุ่ม “เตรียมทุกงานที่จะถึง” ใช้กดซ้ำเมื่อเตรียมไม่ครบ หรือสำหรับงานที่ไกลกว่านั้น",
+    only: desktopApp,
+    round: DESKTOP_ROUND,
+  },
+  {
+    // device-shows.tsx: the Live Mode button is there for an admin any day, for everyone
+    // on the show's own day (events-list canLive).
+    text: "แอป CueIQ: หน้าแรกมีกล่อง “On This Device” — งานที่ขึ้น ‘พร้อม’ เล่นได้โดยไม่ต้องใช้เน็ต และกด Live Mode จากตรงนั้นได้เลย (วันงาน — แอดมินกดได้ทุกวัน)",
+    only: desktopApp,
+    round: DESKTOP_ROUND,
+  },
+  {
+    text: "แอป CueIQ: งานที่เตรียมไว้แล้วเปิดได้ทันที แม้ Wi-Fi ที่งานต่อติดแต่ใช้ไม่ได้ — ไม่ต้องรอหน้าโหลด",
+    only: desktopApp,
+    round: DESKTOP_ROUND,
+  },
+  {
+    // Q1 (cache-owner.ts + auth-portal-guard.ts)
+    text: "แอป CueIQ: Wi-Fi ที่ต้องล็อกอินผ่านหน้าเว็บก่อนใช้ ไม่ทำให้แอปหลุดจากบัญชีแล้ว · ถ้าแอปหลุดจากบัญชีเอง (ไม่ได้กดออกจากระบบ) ข้อมูลงานในเครื่องยังอยู่ — ล็อกอินบัญชีเดิมแล้วใช้ต่อได้",
+    only: desktopApp,
+    round: DESKTOP_ROUND,
+  },
+  // --- the web's round (ROUND) ---
   {
     text: "เซ็ตลิสต์: “เล่นซ้อน” กับ “เผื่อเวลาหลัง” รวมเป็นช่องเดียว “เข้าหลังเพลงก่อนหน้า (วิ)” — ติดลบ = เล่นซ้อนเพลงก่อนหน้า, บวก = รอหลังเพลงก่อนหน้าจบ, ใต้ช่องบอกความหมายของตัวเลขให้ · เพลงแรกไม่มีช่องนี้ (ค่าเผื่อเวลาเดิมย้ายให้แล้ว เวลารวมเท่าเดิม)",
     who: editors,
@@ -145,10 +187,6 @@ const ITEMS: Item[] = [
     who: bandPeople,
   },
   {
-    text: "แอป CueIQ: ย่อหน้าต่างหรือสลับไปแอปอื่นระหว่างโชว์ได้ — เสียงเฟดจนจบ และ Auto ขึ้นแถวถัดไปตรงเวลา",
-    only: desktopApp,
-  },
-  {
     text: "Live: เพลงที่ตั้ง Loop เล่นต่อได้แม้เกินเวลาของแถว (Manual / แถวสุดท้าย) จนกด Auto Mute — และกด Auto Mute แล้วจะถามว่า “จบการแสดงเลยไหม?”",
     who: bandPeople,
   },
@@ -159,10 +197,6 @@ const ITEMS: Item[] = [
   {
     text: "Live: เพลงประกอบในแถว MC เริ่มที่ความดังระดับ MC (20%) — ปรับเองได้เหมือนเดิม",
     who: bandPeople,
-  },
-  {
-    text: "แอป CueIQ: แก้ “No signal” ที่ขึ้นทั้งที่เสียงออก หลังจบโชว์แล้วเริ่มรอบใหม่",
-    only: desktopApp,
   },
   {
     text: "Live: ปุ่ม MC / Auto Mute / Auto Loudness ปรับเสียงเพลงที่กำลังดังอยู่ แม้คิวแถวถัดไปไว้แล้ว — ปรับแค่ช่วงนั้น เพลงกลับมาดังเท่าที่ตั้งไว้เมื่อเล่นรอบหน้า",
@@ -197,10 +231,6 @@ const ITEMS: Item[] = [
   {
     text: "Live: โชว์ที่เปิดค้างไว้นานเกิน 10 นาที กลับมาแบบหยุดรอ — เพลงไม่ขึ้นเอง กดเล่นเมื่อพร้อม",
     who: bandPeople,
-  },
-  {
-    text: "แอป CueIQ: กดปุ่มอัปเดตมุมขวาบนครั้งเดียว ได้เวอร์ชันล่าสุดเลย ไม่ต้องไล่กดทีละเวอร์ชัน",
-    only: desktopApp,
   },
   {
     // 2026-10-01 said "⋯ มุมขวาบน"; the redesign moved these to the More tab, and a
@@ -255,23 +285,27 @@ const ITEMS: Item[] = [
 
 function seen(): boolean {
   try {
-    return localStorage.getItem(KEY) === ROUND;
+    return localStorage.getItem(KEY) === roundNow();
   } catch {
     return true; // storage refused → stay silent rather than nag every visit
   }
 }
 
-/** This round's items for this reader — browser only (`only` reads the screen). */
+/** This round's items for this reader — browser only (`only` and the round read the
+ *  screen / the app's bridge). The app is told only its own round's lines, a browser
+ *  only the untagged ones. */
 export function whatsNewItems(reader: Reader): string[] {
-  return ITEMS.filter((i) => (!i.who || i.who(reader)) && (!i.only || i.only())).map(
-    (i) => i.text
-  );
+  const round = roundNow();
+  return ITEMS.filter(
+    (i) =>
+      (i.round ?? ROUND) === round && (!i.who || i.who(reader)) && (!i.only || i.only())
+  ).map((i) => i.text);
 }
 
 /** Mark this round read on this device, and tell every open surface. */
 export function markWhatsNewSeen(): void {
   try {
-    localStorage.setItem(KEY, ROUND);
+    localStorage.setItem(KEY, roundNow());
   } catch {
     /* closing anyway */
   }

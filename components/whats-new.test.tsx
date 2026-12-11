@@ -9,6 +9,8 @@ import {
   readerFor,
   whatsNewItems,
   WHATS_NEW_ROUND,
+  WHATS_NEW_DESKTOP_ROUND,
+  useWhatsNewUnseen,
   type Reader,
 } from "./whats-new";
 import { makePerms } from "@/lib/permissions";
@@ -47,11 +49,17 @@ describe("WhatsNew", () => {
     document.body.innerHTML = "";
     localStorage.clear();
     (window as unknown as { cueiqNative?: unknown }).cueiqNative = {}; // the desktop app
-    await mount();
-    expect(screen.getByTestId("whats-new")).not.toHaveTextContent("“More”");
-    expect(screen.getByTestId("whats-new")).toHaveTextContent("ปุ่มตัวอักษรชื่อคุณ");
-    delete (window as unknown as { cueiqNative?: unknown }).cueiqNative;
-    mm.mockRestore();
+    try {
+      await mount();
+      // 0.1.53: the app reads its own round, which says nothing about sign-out (that
+      // went with 0.1.52's card) - and never the More tab it does not have.
+      expect(screen.getByTestId("whats-new")).not.toHaveTextContent("“More”");
+      expect(screen.getByTestId("whats-new")).not.toHaveTextContent("ปุ่มตัวอักษรชื่อคุณ");
+      expect(screen.getByTestId("whats-new")).toHaveTextContent("On This Device");
+    } finally {
+      delete (window as unknown as { cueiqNative?: unknown }).cueiqNative;
+      mm.mockRestore();
+    }
   });
 
   it("a wide screen is pointed at the name button, never the More tab it does not have", async () => {
@@ -277,11 +285,13 @@ describe("the 2026-10-04 round", () => {
     expect(has(staff, FIRST_DEVICE) || has(staff, HARD_OUT) || has(staff, PAUSED)).toBe(false);
   });
 
-  it("the one-press update is said in the desktop app only", () => {
+  // 0.1.52's card told the app; from 0.1.53 the app reads only its own round, so the
+  // line is gone from both (see "the desktop app's own round" below).
+  it("the one-press update: never on the web, and since 0.1.53 not in the app either", () => {
     expect(has(whatsNewItems(MEMBER), UPDATE)).toBe(false);
     (window as unknown as { cueiqNative?: unknown }).cueiqNative = {};
     try {
-      expect(has(whatsNewItems(MEMBER), UPDATE)).toBe(true);
+      expect(has(whatsNewItems(MEMBER), UPDATE)).toBe(false);
     } finally {
       delete (window as unknown as { cueiqNative?: unknown }).cueiqNative;
     }
@@ -349,11 +359,13 @@ describe("the 2026-10-17 round (music on an MC row)", () => {
     expect(has(whatsNewItems(STAFF), ATTACH) || has(whatsNewItems(STAFF), MC_LEVEL)).toBe(false);
   });
 
-  it("the No signal fix is told in the desktop app only (the meter is the desktop's)", () => {
+  // 0.1.52's card told the app; from 0.1.53 the app reads only its own round, so the
+  // line is gone from both (see "the desktop app's own round" below).
+  it("the No signal fix: never on the web (the meter is the desktop's), and since 0.1.53 not in the app either", () => {
     expect(has(whatsNewItems(MEMBER), NO_SIGNAL)).toBe(false);
     (window as unknown as { cueiqNative?: unknown }).cueiqNative = {};
     try {
-      expect(has(whatsNewItems(MEMBER), NO_SIGNAL)).toBe(true);
+      expect(has(whatsNewItems(MEMBER), NO_SIGNAL)).toBe(false);
     } finally {
       delete (window as unknown as { cueiqNative?: unknown }).cueiqNative;
     }
@@ -390,11 +402,13 @@ describe("the 2026-10-17c round (the fades, a minimized window)", () => {
     expect(has(whatsNewItems(STAFF), FADER)).toBe(false);
   });
 
-  it("the minimized window is told in the desktop app only (a browser tab still sleeps)", () => {
+  // 0.1.52's card told the app; from 0.1.53 the app reads only its own round, so the
+  // line is gone from both (see "the desktop app's own round" below).
+  it("the minimized window: never on the web (a browser tab still sleeps), and since 0.1.53 not in the app either", () => {
     expect(has(whatsNewItems(MEMBER), MINIMIZED)).toBe(false);
     (window as unknown as { cueiqNative?: unknown }).cueiqNative = {};
     try {
-      expect(has(whatsNewItems(MEMBER), MINIMIZED)).toBe(true);
+      expect(has(whatsNewItems(MEMBER), MINIMIZED)).toBe(false);
     } finally {
       delete (window as unknown as { cueiqNative?: unknown }).cueiqNative;
     }
@@ -429,5 +443,91 @@ describe("the 2026-10-19 round (the practice room's own set)", () => {
   it("band people hear it; label staff do not", () => {
     expect(has(whatsNewItems(MEMBER), OWN_SET)).toBe(true);
     expect(has(whatsNewItems(STAFF), OWN_SET)).toBe(false);
+  });
+});
+
+// 2026-12 (desktop 0.1.53, the offline package): the desktop app's own round. The web must
+// not change for it - a browser that read 2026-10-19d sees no card and no dot - while the app
+// (its own storage under file://) is told only the app's new lines, once.
+describe("the desktop app's own round (0.1.53)", () => {
+  const APP_LINES = ["เตรียมทุกงานที่จะถึง", "On This Device", "Wi-Fi ที่งานต่อติดแต่ใช้ไม่ได้", "ล็อกอินบัญชีเดิม"];
+  const asApp = async (fn: () => Promise<void> | void) => {
+    (window as unknown as { cueiqNative?: unknown }).cueiqNative = {};
+    try {
+      await fn();
+    } finally {
+      delete (window as unknown as { cueiqNative?: unknown }).cueiqNative;
+    }
+  };
+  function Dot() {
+    return <span data-testid="dot">{useWhatsNewUnseen() ? "unseen" : "seen"}</span>;
+  }
+  const mountDot = async () => {
+    await act(async () => {
+      render(<Dot />);
+    });
+    return screen.getByTestId("dot").textContent;
+  };
+
+  it("the two rounds differ (the app's is not the web's)", () => {
+    expect(WHATS_NEW_DESKTOP_ROUND).not.toBe(WHATS_NEW_ROUND);
+    expect(WHATS_NEW_ROUND).toBe("2026-10-19d"); // the web's round did not move
+  });
+
+  it("an app that read the web's last round gets one card with ONLY the app's new lines", async () => {
+    localStorage.setItem(KEY, WHATS_NEW_ROUND);
+    await asApp(async () => {
+      await mount(false);
+      const card = screen.getByTestId("whats-new");
+      const lines = [...card.querySelectorAll("li")].map((li) => li.textContent ?? "");
+      expect(lines).toHaveLength(APP_LINES.length);
+      for (const l of lines) expect(l.startsWith("แอป CueIQ:")).toBe(true);
+      for (const part of APP_LINES) expect(card).toHaveTextContent(part);
+      expect(card).not.toHaveTextContent(LIBRARY); // nothing from the web's list
+      expect(await mountDot()).toBe("unseen");
+    });
+  });
+
+  it("closing it in the app stores the app's round, and the dot goes", async () => {
+    localStorage.setItem(KEY, WHATS_NEW_ROUND);
+    await asApp(async () => {
+      await mount(false);
+      fireEvent.click(screen.getByRole("button", { name: "เข้าใจแล้ว" }));
+      expect(localStorage.getItem(KEY)).toBe(WHATS_NEW_DESKTOP_ROUND);
+      document.body.innerHTML = "";
+      await mount(false);
+      expect(screen.queryByTestId("whats-new")).toBeNull();
+      expect(await mountDot()).toBe("seen");
+    });
+  });
+
+  it("a browser that read 2026-10-19d: no card, no dot - the web is as it was", async () => {
+    localStorage.setItem(KEY, WHATS_NEW_ROUND);
+    await mount(true);
+    expect(screen.queryByTestId("whats-new")).toBeNull();
+    expect(await mountDot()).toBe("seen");
+  });
+
+  it("a fresh browser gets the web's list, and none of the app's lines", async () => {
+    await mount(true);
+    const card = screen.getByTestId("whats-new");
+    expect(card).toHaveTextContent(LIBRARY);
+    for (const part of APP_LINES) expect(card).not.toHaveTextContent(part);
+    for (const r of [STAFF, ADMIN, MEMBER])
+      expect(whatsNewItems(r).some((t) => t.startsWith("แอป CueIQ:"))).toBe(false);
+  });
+
+  it("the More sheet's list is never empty, on the web or in the app, for any reader", async () => {
+    for (const r of [STAFF, ADMIN, MEMBER]) expect(whatsNewItems(r).length).toBeGreaterThan(0);
+    await asApp(() => {
+      for (const r of [STAFF, ADMIN, MEMBER]) expect(whatsNewItems(r)).toHaveLength(APP_LINES.length);
+    });
+  });
+
+  it("marking it read from the More sheet in the app stores the app's round", async () => {
+    await asApp(() => {
+      markWhatsNewSeen();
+      expect(localStorage.getItem(KEY)).toBe(WHATS_NEW_DESKTOP_ROUND);
+    });
   });
 });
