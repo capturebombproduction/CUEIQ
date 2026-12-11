@@ -123,10 +123,12 @@ export function Dashboard() {
     if (!refreshTenant) return;
     const ids = scopeKey ? scopeKey.split(",") : [];
     let alive = true;
-    const refresh = () => {
+    // `force` = the network just came back: the last read may have been answered from this
+    // device's copy (opened with no network), so the throttle must not swallow it (hunt 14).
+    const refresh = (force = false) => {
       if (isOffline()) return;
       const now = Date.now();
-      if (now - lastListRead.current < EVENTS_LIST_REFRESH_MS) return;
+      if (!force && now - lastListRead.current < EVENTS_LIST_REFRESH_MS) return;
       lastListRead.current = now;
       loadEventsList(refreshTenant, ids).then(
         (data) => {
@@ -138,12 +140,13 @@ export function Dashboard() {
     const onVisible = () => {
       if (document.visibilityState === "visible") refresh();
     };
+    const onOnline = () => refresh(true);
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", refresh);
+    window.addEventListener("online", onOnline);
     return () => {
       alive = false;
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", refresh);
+      window.removeEventListener("online", onOnline);
     };
   }, [refreshTenant, scopeKey, land]);
 

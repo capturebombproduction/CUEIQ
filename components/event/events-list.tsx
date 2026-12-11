@@ -348,6 +348,10 @@ export const AUTO_PREPARE_DAYS = 7;
 /** A show whose prepare failed (a full disk, a file gone from R2) is not tried again on every
  *  return to the window - at most once per this long. */
 export const AUTO_PREPARE_RETRY_MS = 10 * 60_000;
+/** "On This Device" waits this long for the server's readiness before a held-only row may say
+ *  "พร้อม" anyway: a joined-but-silent venue wifi keeps navigator.onLine true and the reads
+ *  hang, and there the device's own copy is all there is (the list read's 8 s + the session's 2 s). */
+export const HELD_CHECK_GRACE_MS = 10_000;
 /** When this device last ran a prepare (auto or the button) for each show. Module-level, like
  *  lastBundleRefresh: the dashboard remounts on every visit. */
 const lastPrepareAttempt = new Map<string, number>();
@@ -610,6 +614,10 @@ export function EventsList({
       /* best-effort — no badge on failure */
     }
   }, [items, native]);
+  // runPrepare's closing pass must read the list as it is THEN, not as it was when the
+  // prepare began: a show the server list added meanwhile was dropped (hunt 14).
+  const computeReadinessRef = useRef(computeReadiness);
+  computeReadinessRef.current = computeReadiness;
 
   // The same badge from what THIS device holds, with no network (0.1.53, offline package
   // STEP 8). computeReadiness needs two server reads, so at a venue whose wifi is dead - or
@@ -644,6 +652,13 @@ export function EventsList({
     // an older pass (the list before the fresh one landed) must not overwrite a newer one
     if (run === heldRun.current) setHeldReadiness(out);
   }, [items, native]);
+  // the server had HELD_CHECK_GRACE_MS to answer (deviceRows below)
+  const [heldCheckGaveUp, setHeldCheckGaveUp] = useState(false);
+  useEffect(() => {
+    if (!native) return;
+    const t = setTimeout(() => setHeldCheckGaveUp(true), HELD_CHECK_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [native]);
   const shownReadiness = useCallback(
     (id: string): EventReadiness | undefined => readiness[id] ?? heldReadiness[id],
     [readiness, heldReadiness]
@@ -735,12 +750,12 @@ export function EventsList({
           }
         }
         setBulk(null);
-        if (!stopped) computeReadiness();
+        if (!stopped) void computeReadinessRef.current();
       } finally {
         preparesRunning -= 1;
       }
     },
-    [readiness, targetsByEvent, computeReadiness]
+    [readiness, targetsByEvent]
   );
   const prepareAll = useCallback(() => runPrepare(notReadyIds, "manual"), [runPrepare, notReadyIds]);
 
@@ -848,6 +863,11 @@ export function EventsList({
     ) : null;
   // "On This Device": the shows of the next AUTO_PREPARE_DAYS this device knows about, soonest
   // first, at most 4 - the search box does not filter it (it is about the device, not the query).
+  // A held-only answer (the server's has not landed) is checked only when there is no network
+  // to check with: online, the server may hold a newer setlist, so it must not read "พร้อม"
+  // yet (hunt 14: a song added on a phone since the last prepare).
+  const deviceOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+  const checked = (id: string) => readiness[id] != null || deviceOffline || heldCheckGaveUp;
   const deviceRows: DeviceShowRow[] = native
     ? items
         .filter((e) => {
@@ -866,6 +886,7 @@ export function EventsList({
               event_date: e.event_date,
               show_start_time: e.show_start_time,
               ready: r.data && r.ready >= r.total,
+              checked: checked(e.id),
               files: { ready: r.ready, total: r.total },
               canLive: canRunLive || !canPractice || daysUntil(e.event_date!) <= 0,
             },

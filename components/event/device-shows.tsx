@@ -14,6 +14,9 @@ export type DeviceShowRow = {
   event_date: string | null;
   show_start_time: string | null;
   ready: boolean;
+  /** `ready` was confirmed against the server, or there is no network to confirm with. A ready
+   *  row that is not checked yet can still open Live, but does not say "พร้อม". */
+  checked: boolean;
   files: { ready: number; total: number };
   /** Live Mode is this person's button for this show (the ticket's own rule). */
   canLive: boolean;
@@ -56,7 +59,15 @@ export function DeviceShows({ rows, preparing }: { rows: DeviceShowRow[]; /** id
                 </p>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   {time && <span className="num text-[15px] leading-none">{time}</span>}
-                  {r.ready ? (
+                  {r.ready && !r.checked ? (
+                    <span
+                      className="chip chip-neutral"
+                      data-testid="device-show-checking"
+                      title="ในเครื่องมีครบตามที่เตรียมไว้ กำลังเช็กกับเซิร์ฟเวอร์ว่ามีอะไรเปลี่ยนไหม"
+                    >
+                      <Loader2 aria-hidden className="animate-spin" /> มีในเครื่อง · กำลังเช็ก
+                    </span>
+                  ) : r.ready ? (
                     <span className="chip chip-success" title="ข้อมูลงานและไฟล์เพลงอยู่ในเครื่องนี้ครบ เปิด Live Mode ได้แม้ไม่มีเน็ต">
                       <CheckCircle2 aria-hidden /> พร้อม
                     </span>
