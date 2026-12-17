@@ -674,15 +674,19 @@ export function EventsList({
   );
 
   // Shows still missing something across all upcoming dates — files OR the event
-  // bundle — and a one-tap "prepare them all".
-  const notReadyIds = useMemo(
-    () =>
-      Object.keys(targetsByEvent).filter((id) => {
+  // bundle — and a one-tap "prepare them all". Nearest show first: the list comes newest
+  // date first, so a hotspot that dropped or a disk that filled part-way left TOMORROW's
+  // show short and the one next week complete (2026-12-18).
+  const notReadyIds = useMemo(() => {
+    const dateOf = new Map(items.map((e) => [e.id, e.event_date ?? "9999"]));
+    const date = (id: string) => dateOf.get(id) ?? "9999";
+    return Object.keys(targetsByEvent)
+      .filter((id) => {
         const r = readiness[id];
         return r && (r.ready < r.total || !r.data);
-      }),
-    [targetsByEvent, readiness]
-  );
+      })
+      .sort((a, b) => date(a).localeCompare(date(b)));
+  }, [items, targetsByEvent, readiness]);
 
   // "manual" = the button, exactly as before 0.1.53. "auto" = the shows of the next
   // AUTO_PREPARE_DAYS only (refreshHeldBundles already re-reads the bundles of the rest), and

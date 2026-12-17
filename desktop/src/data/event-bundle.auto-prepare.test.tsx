@@ -230,6 +230,36 @@ describe("auto-prepare: a show coming up soon reaches this laptop with no click"
     expect(onDisk("soon2")).toBe(false);
   });
 
+  it("the nearest show goes first, though the list comes newest date first", async () => {
+    // the server's order (events-list.ts: event_date descending). A hotspot that drops or a
+    // disk that fills part-way must leave the far show short, never tomorrow's.
+    h.events = [SOON2, SOON];
+    mount();
+    await vi.waitFor(() => expect(prefetched().length).toBe(2));
+    await settle();
+    expect(prefetched()).toEqual(["soon", "soon2"]);
+  });
+
+  it("the button goes nearest first too", async () => {
+    const FARTHER = show("farther", "2026-11-20");
+    supa = makeSupabaseFake({
+      session: { access_token: "t", refresh_token: "r", user: { id: "u1" } } as never,
+      script: {
+        events: (c) => ok(filtered([FAR, FARTHER], c)[0] ?? null),
+        setlist_items: (c) => ok(filtered([...ITEMS, item("i-farther", "farther", "s1")], c)),
+        songs: ok(SONGS),
+      },
+    });
+    h.supa = supa;
+    h.events = [FARTHER, FAR];
+    mount();
+    const button = await screen.findByRole("button", { name: /เตรียมทุกงานที่จะถึง \(2\)/ });
+    await act(async () => button.click());
+    await vi.waitFor(() => expect(prefetched().length).toBe(2));
+    await settle();
+    expect(prefetched()).toEqual(["far", "farther"]);
+  });
+
   it("does nothing when every show is already here", async () => {
     h.ready = new Set(["soon"]);
     window.localStorage.setItem(
